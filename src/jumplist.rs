@@ -18,7 +18,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 /// Never change it: the taskbar button, the Start menu shortcut and the jump
 /// list (pins included) all hang off this string.
-pub const APP_ID: &str = "NikkoGonzales.RENotepad";
+pub const APP_ID: &str = crate::AppIdentity::ApplicationId;
 
 /// Notepad's jump lists: the Windows 11 app, then classic Notepad, whose ID is
 /// its path with the known folder as a GUID (System32, Windows, SysWOW64).

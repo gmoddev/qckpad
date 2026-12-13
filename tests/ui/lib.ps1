@@ -21,6 +21,7 @@ public static class Q {
   [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, int[] l);
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
+  [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
@@ -57,12 +58,12 @@ public static class Q {
   public static IntPtr VisibleEdit(IntPtr main) {
     IntPtr f = IntPtr.Zero;
     // WS_VISIBLE on the edit itself: IsWindowVisible is false while the main window is hidden.
-    EnumChildWindows(main, (h, l) => { if (Cls(h) == "Edit" && (GetWindowLongPtrW(h, -16).ToInt64() & 0x10000000) != 0) { f = h; return false; } return true; }, IntPtr.Zero);
+    EnumChildWindows(main, (h, l) => { if (GetDlgCtrlID(h) == 15 && (Cls(h) == "Edit" || Cls(h) == "RICHEDIT50W") && (GetWindowLongPtrW(h, -16).ToInt64() & 0x10000000) != 0) { f = h; return false; } return true; }, IntPtr.Zero);
     return f;
   }
   public static int CountEdits(IntPtr main) {
     int n = 0;
-    EnumChildWindows(main, (h, l) => { if (Cls(h) == "Edit") n++; return true; }, IntPtr.Zero);
+    EnumChildWindows(main, (h, l) => { if (GetDlgCtrlID(h) == 15 && (Cls(h) == "Edit" || Cls(h) == "RICHEDIT50W")) n++; return true; }, IntPtr.Zero);
     return n;
   }
 }
@@ -71,6 +72,8 @@ $WM_COMMAND = 0x111
 $WM_CLOSE = 0x10
 
 function Wait-Top($pid_, $cls, $title) {
+  if ($cls -eq 'RENotepad') { $cls = 'QckPad' }
+  if ($title -eq 'RENotepad') { $title = 'QckPad' }
   for ($i = 0; $i -lt 100; $i++) {
     $h = [Q]::Top($pid_, $cls, $(if ($title) { $title } else { [NullString]::Value }))
     if ($h -ne [IntPtr]::Zero) { return $h }

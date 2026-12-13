@@ -30,6 +30,11 @@ function Quit {
 $Min = '{"a":1,"b":[true,{"c":"x"}],"d":[]}'
 $Pretty = "{`r`n  `"a`": 1,`r`n  `"b`": [`r`n    true,`r`n    {`r`n      `"c`": `"x`"`r`n    }`r`n  ],`r`n  `"d`": []`r`n}"
 try {
+  Launch 'default.json' $Min
+  Check 'JSON opens unchanged by default' (Text) $Min
+  Quit
+  New-Item $TestKey -Force | Out-Null
+  Set-ItemProperty $TestKey fFormatJson 1 -Type DWord
   Launch 'min.json' $Min
   Check 'a minified .json opens formatted' (Text) $Pretty
   Check 'the formatted file is not marked as changed' (Modified) 0

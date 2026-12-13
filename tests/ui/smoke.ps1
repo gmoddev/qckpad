@@ -24,7 +24,7 @@ function Click($x, $y, $down = 0x201, $up = 0x202) {
   Start-Sleep -Milliseconds 300
 }
 
-Check 'title names the file' (Title $main) 'renotepad-smoke.txt - RENotepad'
+Check 'title names the file' (Title $main) 'renotepad-smoke.txt - QckPad'
 
 # Find: Alt+R on the "Wrap around" label must tick the box; third Find Next must wrap.
 Cmd $main 21
@@ -91,11 +91,11 @@ Check 'long text: vertical bar shown' (EditWiderThanClient) $false
 # Tabs.
 Cmd $main 1
 Check 'Ctrl+N opens a tab' ([Q]::CountEdits($main)) 2
-Check 'new tab is Untitled' (Title $main) 'Untitled - RENotepad'
+Check 'new tab is Untitled' (Title $main) 'Untitled - QckPad'
 Type-Text ([Q]::VisibleEdit($main)) 'scratch'
-Check 'typing marks the tab' (Title $main) '*Untitled - RENotepad'
+Check 'typing marks the tab' (Title $main) '*Untitled - QckPad'
 Cmd $main 12
-Check 'Ctrl+Tab goes back' (Title $main) '*renotepad-smoke.txt - RENotepad'
+Check 'Ctrl+Tab goes back' (Title $main) '*renotepad-smoke.txt - QckPad'
 Click 548 26 # the + button: right of two 240 px tabs starting at x=48
 Check '+ button opens a tab' ([Q]::CountEdits($main)) 3
 Click 140 26 0x207 0x208 # middle-click the first tab: modified, so it asks

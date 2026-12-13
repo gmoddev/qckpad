@@ -49,7 +49,7 @@ Check 'a table cell renders' ($t.Contains('1') -and -not $t.Contains('|---')) $t
 $before = Text $edit
 Cmd $main 27 # Time/date (F5)
 Check 'editing commands do nothing in the preview' ((Text $edit) -eq $before) $true
-Check 'and the tab stays unmodified' (Title $main) 'README.md - RENotepad'
+Check 'and the tab stays unmodified' (Title $main) 'README.md - QckPad'
 
 [Q]::PostMessageW($pv, 0x100, [IntPtr]0x1B, [IntPtr]0x00010001) | Out-Null; Start-Sleep -Milliseconds 400 # Esc
 Check 'Esc goes back to the editor' ("$([Z.Kids]::Preview($main) -eq [IntPtr]::Zero) $([Q]::VisibleEdit($main) -eq $edit)") 'True True'
@@ -78,7 +78,7 @@ Cmd $main 13 # Previous tab
 Cmd $rep 1025 # Replace All
 Cmd $rep 1024 # Replace
 Check 'the Replace box changes nothing under the preview' ((Text $edit) -eq $before) $true
-Check 'and the previewed tab stays unmodified' (Title $main) 'README.md - RENotepad'
+Check 'and the previewed tab stays unmodified' (Title $main) 'README.md - QckPad'
 Cmd $rep 2 # Cancel
 Check 'the Markdown tab keeps its preview' ([Z.Kids]::Preview($main)) $pv
 
@@ -92,7 +92,7 @@ Check 'the preview survives a zoom' ([Z.Kids]::Preview($main)) $pv
 # The link is the first line, at the 32 px text inset.
 $l = [IntPtr](((Px 46) -shl 16) -bor (Px 44))
 [Q]::PostMessageW($pv, 0x201, [IntPtr]1, $l) | Out-Null; [Q]::PostMessageW($pv, 0x202, [IntPtr]0, $l) | Out-Null; Start-Sleep -Milliseconds 700
-Check 'a relative Markdown link opens in a tab' (Title $main) 'other.md - RENotepad'
+Check 'a relative Markdown link opens in a tab' (Title $main) 'other.md - QckPad'
 Check 'the linked file opens in the editor' ([Z.Kids]::Preview($main) -eq [IntPtr]::Zero) $true
 Cmd $main 54
 $t = PreviewText ([Z.Kids]::Preview($main))

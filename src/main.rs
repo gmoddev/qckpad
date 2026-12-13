@@ -6,6 +6,18 @@
 #![warn(clippy::large_stack_arrays)]
 
 mod app;
+#[allow(non_snake_case)]
+mod AppIdentity;
+#[allow(non_snake_case)]
+mod MarkdownSource;
+#[allow(non_snake_case)]
+mod NativeColors;
+#[allow(non_snake_case)]
+mod LongLineEdit;
+#[allow(non_snake_case)]
+mod SessionRecovery;
+#[allow(non_snake_case)]
+mod VisibleGeometry;
 mod chrome;
 mod content_dialog;
 mod dialogs;

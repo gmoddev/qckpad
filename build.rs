@@ -32,15 +32,15 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "Nikko Gonzales"
-      VALUE "FileDescription", "RENotepad"
+      VALUE "CompanyName", "qck"
+      VALUE "FileDescription", "QckPad"
       VALUE "FileVersion", "{version}"
-      VALUE "InternalName", "RENotepad"
-      VALUE "LegalCopyright", "© 2026 Nikko Gonzales. MIT licensed."
-      VALUE "OriginalFilename", "RENotepad.exe"
-      VALUE "ProductName", "RENotepad"
+      VALUE "InternalName", "QckPad"
+      VALUE "LegalCopyright", "© 2026 Nikko Gonzales and QckPad contributors. MIT licensed."
+      VALUE "OriginalFilename", "QckPad.exe"
+      VALUE "ProductName", "QckPad"
       VALUE "ProductVersion", "{version}"
-      VALUE "Comments", "Windows 10 Notepad, reverse-engineered and rebuilt in Rust."
+      VALUE "Comments", "Native text and Markdown editor, based on RENotepad."
     END
   END
   BLOCK "VarFileInfo"

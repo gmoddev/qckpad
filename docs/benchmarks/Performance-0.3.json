@@ -1,0 +1,155 @@
+{
+  "Schema": 1,
+  "Date": "2026-12-13",
+  "BaselineRevision": "51cd598ea405e3dcb1fceafc52343daa8154be06",
+  "MeasuredLocalCodeCommit": "b9c77fcb56d773221269ec2473a868ec087eabeb",
+  "CandidateVersion": "0.3.0",
+  "Rustc": "1.98.0 (88d9e12ae 2026-08-18)",
+  "Target": "x86_64-pc-windows-msvc",
+  "Environment": "Same local Windows host, private desktop, warm file cache, alternating build order. Not physical input-to-display latency.",
+  "PrimaryRows": 36,
+  "FramesValidated": true,
+  "MaximumGdiHandleGrowth": 0,
+  "Summary": [
+    {
+      "Case": "plain-1m",
+      "before": {
+        "Processes": 3,
+        "ReadyMedianMs": 65.4369,
+        "SettledP95MedianMs": 2.1891,
+        "CharacterP95MedianMs": 1.6626,
+        "PaintMedianMs": 13.3547,
+        "PrivateBytesMedian": 10379264
+      },
+      "after": {
+        "Processes": 3,
+        "ReadyMedianMs": 66.3936,
+        "SettledP95MedianMs": 2.0037000000000003,
+        "CharacterP95MedianMs": 1.4059,
+        "PaintMedianMs": 12.1121,
+        "PrivateBytesMedian": 10534912
+      }
+    },
+    {
+      "Case": "markdown-1m",
+      "before": {
+        "Processes": 3,
+        "ReadyMedianMs": 62.158,
+        "SettledP95MedianMs": 6.1315,
+        "CharacterP95MedianMs": 5.024,
+        "PaintMedianMs": 17.1248,
+        "PrivateBytesMedian": 13283328
+      },
+      "after": {
+        "Processes": 3,
+        "ReadyMedianMs": 69.4857,
+        "SettledP95MedianMs": 5.1741,
+        "CharacterP95MedianMs": 3.9593,
+        "PaintMedianMs": 12.347,
+        "PrivateBytesMedian": 13377536
+      }
+    },
+    {
+      "Case": "plain-10m",
+      "before": {
+        "Processes": 3,
+        "ReadyMedianMs": 116.0783,
+        "SettledP95MedianMs": 4.7913,
+        "CharacterP95MedianMs": 4.2089,
+        "PaintMedianMs": 14.4658,
+        "PrivateBytesMedian": 49815552
+      },
+      "after": {
+        "Processes": 3,
+        "ReadyMedianMs": 114.4148,
+        "SettledP95MedianMs": 4.6899,
+        "CharacterP95MedianMs": 4.0306,
+        "PaintMedianMs": 13.4123,
+        "PrivateBytesMedian": 49795072
+      }
+    },
+    {
+      "Case": "long-line-1m",
+      "before": {
+        "Processes": 3,
+        "ReadyMedianMs": 216.7474,
+        "SettledP95MedianMs": 42.8908,
+        "CharacterP95MedianMs": 35.0116,
+        "PaintMedianMs": 17.5934,
+        "PrivateBytesMedian": 10838016
+      },
+      "after": {
+        "Processes": 3,
+        "ReadyMedianMs": 136.83,
+        "SettledP95MedianMs": 25.773899999999998,
+        "CharacterP95MedianMs": 23.6138,
+        "PaintMedianMs": 16.8528,
+        "PrivateBytesMedian": 10776576
+      }
+    },
+    {
+      "Case": "long-crlf-1m",
+      "before": {
+        "Processes": 3,
+        "ReadyMedianMs": 271.7423,
+        "SettledP95MedianMs": 89.3157,
+        "CharacterP95MedianMs": 53.0732,
+        "PaintMedianMs": 15.33,
+        "PrivateBytesMedian": 10792960
+      },
+      "after": {
+        "Processes": 3,
+        "ReadyMedianMs": 136.5916,
+        "SettledP95MedianMs": 44.6235,
+        "CharacterP95MedianMs": 37.1957,
+        "PaintMedianMs": 16.0644,
+        "PrivateBytesMedian": 10870784
+      }
+    },
+    {
+      "Case": "markdown-unicode-1m",
+      "before": {
+        "Processes": 3,
+        "ReadyMedianMs": 71.4582,
+        "SettledP95MedianMs": 8.1213,
+        "CharacterP95MedianMs": 6.1701,
+        "PaintMedianMs": 17.8945,
+        "PrivateBytesMedian": 13201408
+      },
+      "after": {
+        "Processes": 3,
+        "ReadyMedianMs": 78.5669,
+        "SettledP95MedianMs": 6.629600000000001,
+        "CharacterP95MedianMs": 4.4924,
+        "PaintMedianMs": 15.6222,
+        "PrivateBytesMedian": 13299712
+      }
+    }
+  ],
+  "Plain10MiBRepeatRows": 14,
+  "Plain10MiBRepeat": [
+    {
+      "Case": "plain-10m",
+      "before": {
+        "Processes": 7,
+        "ReadyMedianMs": 133.7431,
+        "SettledP95MedianMs": 6.846100000000001,
+        "CharacterP95MedianMs": 5.8823,
+        "PaintMedianMs": 17.3588,
+        "PrivateBytesMedian": 49803264
+      },
+      "after": {
+        "Processes": 7,
+        "ReadyMedianMs": 120.8754,
+        "SettledP95MedianMs": 5.9234,
+        "CharacterP95MedianMs": 5.1955,
+        "PaintMedianMs": 14.7723,
+        "PrivateBytesMedian": 49807360
+      }
+    }
+  ],
+  "MeasuredBinarySha256": {
+    "Before": "9fa8e2070cb1e1d617cc405fcefab43e2112772ec99eaf0f3b08466a3292ecb6",
+    "After": "f2b6f8a382839511c8ced628f3b0e630d2eeee14b4e5fc8f7fcfdb6fae7e4bcc"
+  }
+}

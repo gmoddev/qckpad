@@ -1,15 +1,15 @@
 [package]
-name = "renotepad"
-version = "0.12.1"
+name = "qckpad"
+version = "0.3.0"
 edition = "2021"
-authors = ["Nikko Gonzales"]
-description = "RE:Notepad: Windows 10 Notepad, reverse-engineered and rebuilt in Rust, with the Windows 11 look and a Markdown preview. Dark by default, nothing else added."
+authors = ["QckPad contributors", "Nikko Gonzales"]
+description = "A compact native Windows notepad with Markdown source colors and preview. Based on RENotepad."
 license = "MIT"
-repository = "https://github.com/nikkoxgonzales/RENotepad"
+repository = "https://github.com/gmoddev/qckpad"
 publish = false
 
 [[bin]]
-name = "RENotepad"
+name = "QckPad"
 path = "src/main.rs"
 
 [dependencies]

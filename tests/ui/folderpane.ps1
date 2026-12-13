@@ -105,11 +105,11 @@ Wait-For { (Names $rootItem) -notmatch 'Loading' -and (Names $rootItem) -ne '' }
 Check 'a folder argument shows the pane' ([T]::Visible($tree)) $true
 Check 'the root item is the folder' ([T]::Text($tree, $p.Id, $rootItem)) 'root'
 Check 'folders first, Explorer number order, no hidden file' (Names $rootItem) 'sub,file2.txt,file10.txt,z.txt'
-Check 'no file opens' (Title $main) 'Untitled - RENotepad'
+Check 'no file opens' (Title $main) 'Untitled - QckPad'
 
 $f2 = Item 'file2.txt' $rootItem
 Select-Item $f2; Key $tree 0x0D # Enter
-Check 'Enter opens the file in a tab' (Title $main) 'file2.txt - RENotepad'
+Check 'Enter opens the file in a tab' (Title $main) 'file2.txt - QckPad'
 Check 'the open file shows in bold' (([T]::State($tree, $f2) -band $TVIS_BOLD) -ne 0) $true
 
 $sub = Item 'sub' $rootItem
@@ -139,7 +139,7 @@ Check 'F2 starts the rename' ($ed -ne [IntPtr]::Zero) $true
 [Q]::SendMessageW($ed, 0x0C, [IntPtr]::Zero, 'renamed.txt') | Out-Null # WM_SETTEXT
 [Q]::SendMessageW($tree, 0x1116, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 600 # TVM_ENDEDITLABELNOW, save
 Check 'the file is renamed on disk' ("$(Test-Path (Join-Path $Root 'renamed.txt')) $(Test-Path (Join-Path $Root 'file2.txt'))") 'True False'
-Check 'its open tab takes the new name' (Title $main) 'renamed.txt - RENotepad'
+Check 'its open tab takes the new name' (Title $main) 'renamed.txt - QckPad'
 Check 'the tree shows it in sorted place' (Names $rootItem) 'sub,file3.txt,file10.txt,renamed.txt'
 
 # A name Windows refuses: the file keeps its name and a message box says why.
@@ -168,7 +168,7 @@ if ($ask -ne [IntPtr]::Zero) { [Q]::PostMessageW($ask, $WM_COMMAND, [IntPtr]6, [
 Wait-For { -not (Test-Path (Join-Path $Root 'renamed.txt')) }
 Check 'Delete moves the file away' (Test-Path (Join-Path $Root 'renamed.txt')) $false
 Start-Sleep -Milliseconds 400
-Check 'its tab stays open, modified' (Title $main) '*renamed.txt - RENotepad'
+Check 'its tab stays open, modified' (Title $main) '*renamed.txt - QckPad'
 Check 'the item goes from the tree' ((Names $rootItem) -notmatch 'renamed') $true
 
 Cmd $main 56 # View > Folder pane: hide
@@ -231,7 +231,7 @@ Check 'an automatic root moves to the opened file folder' ([T]::Text($tree, $p.I
 $b = Item 'b.txt' $rootItem
 Check 'and the opened file shows in bold' (($b -ne [IntPtr]::Zero) -and (([T]::State($tree, $b) -band $TVIS_BOLD) -ne 0)) $true
 Check 'and is selected' ([T]::Next($tree, [IntPtr]::Zero, $TVGN_CARET) -eq $b) $true
-Check 'the opened file has its tab' (Title $main) 'b.txt - RENotepad'
+Check 'the opened file has its tab' (Title $main) 'b.txt - QckPad'
 [Q]::PostMessageW($main, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
 Check 'the window closes' ($p.WaitForExit(4000)) $true
 Check 'the root kind is saved as automatic' ((Get-ItemProperty $TestKey).fFolderRootChosen) 0
@@ -245,7 +245,7 @@ Wait-For { (Names $rootItem) -notmatch 'Loading' -and (Names $rootItem) -ne '' }
 Check 'a chosen root stays at its folder' ([T]::Text($tree, $p.Id, $rootItem)) 'root'
 Check 'the outside file is not in the tree' (Item 'b.txt' $rootItem) ([IntPtr]::Zero)
 Check 'nothing in the chosen tree is bold' (Count-Bold $rootItem) 0
-Check 'the opened file still has its tab' (Title $main) 'b.txt - RENotepad'
+Check 'the opened file still has its tab' (Title $main) 'b.txt - QckPad'
 [Q]::PostMessageW($main, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
 Check 'the window closes again' ($p.WaitForExit(4000)) $true
 
