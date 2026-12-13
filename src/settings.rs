@@ -11,7 +11,7 @@ use windows_sys::Win32::System::Registry::{
 /// How many files File › Recent files keeps.
 pub const RECENT_MAX: usize = 10;
 
-const KEY: &str = r"Software\RENotepad";
+const KEY: &str = crate::AppIdentity::SettingsKey;
 
 /// Where the folder pane's root came from. An automatic root follows the file
 /// that opens; a chosen root stays where the user put it.
@@ -33,7 +33,9 @@ fn key_path() -> String {
     std::env::var("RENOTEPAD_KEY").unwrap_or_else(|_| KEY.to_string())
 }
 
+#[allow(non_snake_case)]
 pub struct Settings {
+    pub RestoreTabs: bool,
     pub face: String,
     /// Tenths of a point, like ChooseFont's iPointSize.
     pub point_size: i32,
@@ -72,6 +74,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            RestoreTabs: true,
             face: "Consolas".into(),
             point_size: 110,
             weight: 400,
@@ -80,8 +83,8 @@ impl Default for Settings {
             wrap: false,
             status_bar: true,
             dark: true,
-            check_updates: true,
-            format_json: true,
+            check_updates: false,
+            format_json: false,
             syntax: true,
             match_case: false,
             wrap_around: false,
@@ -192,6 +195,7 @@ impl Settings {
         s.italic = flag("lfItalic", s.italic);
         s.charset = k.dword("lfCharSet").map_or(s.charset, |v| v as u8);
         s.wrap = flag("fWrap", s.wrap);
+        s.RestoreTabs = flag("fRestoreTabs", s.RestoreTabs);
         s.status_bar = flag("StatusBar", s.status_bar);
         s.dark = flag("fDarkMode", s.dark);
         s.check_updates = flag("fCheckUpdates", s.check_updates);
@@ -231,6 +235,7 @@ impl Settings {
         k.set_dword("lfItalic", self.italic as i32);
         k.set_dword("lfCharSet", self.charset as i32);
         k.set_dword("fWrap", self.wrap as i32);
+        k.set_dword("fRestoreTabs", self.RestoreTabs as i32);
         k.set_dword("StatusBar", self.status_bar as i32);
         k.set_dword("fDarkMode", self.dark as i32);
         k.set_dword("fCheckUpdates", self.check_updates as i32);

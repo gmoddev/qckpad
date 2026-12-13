@@ -1,6 +1,7 @@
 # Build output
 target/
 dist/
+reports/
 
 # Downloaded tools (Inno Setup, Ghidra, REA): fetched on demand
 .tools/

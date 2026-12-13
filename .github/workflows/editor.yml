@@ -1,0 +1,122 @@
+name: Editor checks
+
+on:
+  push:
+    branches: [main, markdown-editor]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: editor-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: editor-windows-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            editor-windows-${{ hashFiles('Cargo.lock') }}-
+            editor-windows-
+      - name: Toolchain
+        shell: pwsh
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add clippy
+      - name: QckPad 0.2 baseline build
+        shell: pwsh
+        run: |
+          git fetch --no-tags origin 51cd598ea405e3dcb1fceafc52343daa8154be06
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git worktree add "$env:RUNNER_TEMP/upstream" 51cd598ea405e3dcb1fceafc52343daa8154be06
+          $env:CARGO_TARGET_DIR = "$env:GITHUB_WORKSPACE/target/baseline"
+          # Preserve the previous release's own source and build configuration.
+          Push-Location "$env:RUNNER_TEMP/upstream"
+          cargo build --release --locked -j 2
+          $BuildExit = $LASTEXITCODE
+          Pop-Location
+          if ($BuildExit) { exit $BuildExit }
+      - name: Unit tests
+        shell: pwsh
+        run: cargo test --locked -j 2 -- --test-threads=1
+      - name: Clippy
+        shell: pwsh
+        run: cargo clippy --release --locked --all-targets -j 2 -- -D warnings
+      - name: Build editor
+        shell: pwsh
+        run: cargo build --release --locked -j 2
+      - name: Parser timing report
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force reports | Out-Null
+          cargo test --release --locked -j 2 MarkdownSource::Tests::TimingReport -- --ignored --nocapture | Tee-Object reports/parser-performance.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Profile long-line editing
+        shell: pwsh
+        run: |
+          cargo test --release --locked -j 2 app::tests::LongLineProfile -- --ignored --nocapture --test-threads=1 | Tee-Object reports/long-line-profile.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Editing regression tests
+        shell: pwsh
+        run: |
+          $Exe = (Get-ChildItem target/release -Filter '*.exe' | Where-Object Name -in @('QckPad.exe','RENotepad.exe') | Select-Object -First 1).FullName
+          ./tests/ui/editing.ps1 -Exe $Exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Markdown integration tests
+        shell: pwsh
+        run: ./tests/ui/markdown.ps1 -Exe ./target/release/QckPad.exe
+      - name: Session recovery integration tests
+        shell: pwsh
+        run: ./tests/ui/recovery.ps1 -Exe ./target/release/QckPad.exe
+      - name: Long-line integration tests
+        shell: pwsh
+        run: ./tests/ui/long-lines.ps1 -Exe ./target/release/QckPad.exe
+      - name: Extended UI regression tests
+        shell: pwsh
+        run: |
+          foreach ($Script in @('syntax','preview','scrollbars','repaint','folderpane','menus','json','smoke','recent')) {
+            python tests/checks/Isolated.py --cwd . --log "reports/ui-$Script.log" --timeout 180 -- pwsh.exe -NoProfile -File "tests/ui/$Script.ps1" -Exe target/release/QckPad.exe
+            if ($LASTEXITCODE) { Get-Content "reports/ui-$Script.log" -Tail 45; exit $LASTEXITCODE }
+          }
+      - name: Compare application performance
+        shell: pwsh
+        run: ./tests/perf/Markdown.ps1 -Baseline ./target/baseline/release/QckPad.exe -Candidate ./target/release/QckPad.exe
+      - name: Package portable build
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          python tests/checks/Portable.py target/release/QckPad.exe --report reports/portable-imports.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $Version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $Zip = "dist/QckPad-$Version-portable.zip"
+          Compress-Archive -Path target/release/QckPad.exe,LICENSE,NOTICE.md -DestinationPath $Zip
+          Get-FileHash $Zip -Algorithm SHA256 | Format-List | Out-String | Set-Content reports/portable-sha256.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-editor
+          path: |
+            target/release/QckPad.exe
+            target/release/RENotepad.exe
+            target/baseline/release/RENotepad.exe
+            target/baseline/release/QckPad.exe
+            reports/
+            LICENSE
+            NOTICE.md
+            dist/*-portable.zip

@@ -37,7 +37,7 @@ if (-not $SkipBuild) {
   & $cargo build --release
   if ($LASTEXITCODE) { throw 'cargo build failed' }
 }
-$exe = Join-Path $root 'target\release\RENotepad.exe'
+$exe = Join-Path $root 'target\release\QckPad.exe'
 $exeVersion = (Get-Item $exe).VersionInfo.ProductVersion
 if ($exeVersion -ne $version) { throw "exe says $exeVersion, Cargo.toml says ${version}: rebuild" }
 
@@ -50,7 +50,8 @@ $stage = Join-Path $dist 'portable'
 New-Item -ItemType Directory $stage | Out-Null
 Copy-Item $exe $stage
 Copy-Item LICENSE (Join-Path $stage 'LICENSE.txt')
-$zip = Join-Path $dist "RENotepad-$version-portable.zip"
+Copy-Item NOTICE.md $stage
+$zip = Join-Path $dist "QckPad-$version-portable.zip"
 Compress-Archive -Path "$stage\*" -DestinationPath $zip
 Remove-Item $stage -Recurse
 

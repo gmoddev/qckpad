@@ -39,12 +39,12 @@ jobs:
           @"
           ## Download
 
-          **Installer** (recommended): ``RENotepad-$v-setup.exe``. Installs for your user account, no admin needed, and adds RENotepad to *Open with* and *Settings › Default apps* for text files.
+          **Installer** (recommended): ``QckPad-$v-setup.exe``. Installs for your user account and adds QckPad to *Open with* and *Settings > Default apps* for text files.
 
-          **Portable**: ``RENotepad-$v-portable.zip``. Unzip anywhere and run ``RENotepad.exe``.
+          **Portable**: ``QckPad-$v-portable.zip``. Unzip anywhere and run ``QckPad.exe``.
 
           The files aren't code-signed yet, so Windows SmartScreen may warn on first run: *More info › Run anyway*. ``SHA256SUMS.txt`` has the checksums.
           "@ | Add-Content "$env:RUNNER_TEMP/notes.md"
           $assets = (Get-ChildItem dist -File).FullName
           if ($assets.Count -ne 3) { throw "expected 3 release files in dist, found $($assets.Count)" }
-          gh release create $env:GITHUB_REF_NAME @assets --title "RENotepad $v" --notes-file "$env:RUNNER_TEMP/notes.md" --generate-notes
+          gh release create $env:GITHUB_REF_NAME @assets --title "QckPad $v" --notes-file "$env:RUNNER_TEMP/notes.md" --generate-notes

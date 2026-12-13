@@ -206,16 +206,14 @@ pub fn goto_line(owner: HWND, current: u32, max: u32) -> Option<u32> {
 
 // ---------------------------------------------------------------- about
 
-const STORY: &str = "Windows 10's Notepad, reverse-engineered and rebuilt in Rust.
+const STORY: &str = "A native notepad for plain text and Markdown.
 
-The real notepad.exe from Windows 10 22H2 was taken apart with REA and Ghidra to learn exactly how it behaves: how it detects encodings, keeps line endings, stamps .LOG files, finds and replaces. Every one of those rules was then written again from scratch. No Microsoft code is inside.
+QckPad is based on RENotepad by Nikko Gonzales. Its native editing, file handling and preview are extended with Markdown source colors and editing commands.
 
-It wears the Windows 11 look, with tabs and dark mode by default, and leaves out the rest: no Copilot, no Bing, no sign-in, no telemetry.
-
-MIT licensed.";
+Copyright 2026 Nikko Gonzales and QckPad contributors. MIT licensed.";
 
 pub fn about(owner: HWND) {
-    let text = format!("Version {} \u{b7} by Nikko Gonzales\n\n{STORY}", env!("CARGO_PKG_VERSION"));
+    let text = format!("Version {}\n\n{STORY}", env!("CARGO_PKG_VERSION"));
     let spec = Spec { title: crate::app::APP_NAME, text: &text, buttons: &[("OK", IDOK)], icon: true, input: None };
     content_dialog::show(owner, &spec);
 }

@@ -9,6 +9,8 @@ use crate::explorer::{self, Explorer};
 use crate::settings::{self, Settings};
 use crate::status::{self, Status};
 use crate::{filedlg, json, jumplist, lines, markdown, muldiv, preview, print, syntax, text, theme, undo, update, wide};
+use crate::MarkdownSource;
+use crate::SessionRecovery;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
@@ -20,13 +22,21 @@ use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetCapture, GetFocus, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, VK_DOWN,
-    GetKeyState, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SHIFT,
+    GetKeyState, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SHIFT,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, PathCompactPathExW, SHAddToRecentDocs, SetWindowSubclass, HDROP, SHARD_PATHW};
 use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-pub const APP_NAME: &str = "RENotepad";
+pub const APP_NAME: &str = crate::AppIdentity::Name;
+#[cfg(test)]
+static PROFILE_NATIVE_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+static PROFILE_AUTO_SCROLL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+static PROFILE_RICH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+static PROFILE_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 // Menu commands.
 const IDM_NEW: u16 = 1;
@@ -78,6 +88,14 @@ const IDM_FOLDER_PANE: u16 = 56;
 const IDM_FOLDER_PANE_KEY: u16 = 57;
 const IDM_AUTO_FORMAT_JSON: u16 = 58;
 const IDM_SYNTAX: u16 = 59;
+const IDM_SOURCE_AUTO: u16 = 60;
+const IDM_SOURCE_MARKDOWN: u16 = 61;
+const IDM_SOURCE_PLAIN: u16 = 62;
+const IDM_MARKDOWN_BOLD: u16 = 63;
+const IDM_MARKDOWN_ITALIC: u16 = 64;
+const IDM_MARKDOWN_LINK: u16 = 65;
+const IDM_MARKDOWN_CODE: u16 = 66;
+const IDM_RESTORE_TABS: u16 = 67;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 
@@ -95,6 +113,11 @@ const EDIT_PAD: i32 = 16;
 const PREVIEW_PAD: i32 = 32;
 /// Renders the preview again after its width stops changing.
 const PREVIEW_TIMER: usize = 7;
+const MARKDOWN_TIMER: usize = 8;
+const WM_MARKDOWN_READY: u32 = WM_APP + 7;
+const WM_SESSION_READY: u32 = WM_APP + 8;
+const WM_PRESENTATION_READY: u32 = WM_APP + 9;
+const SESSION_TIMER: usize = 9;
 
 // Edit control extensions (Windows 10 1809+, commctrl.h ECM_FIRST = 0x1500).
 const EM_SETEXTENDEDSTYLE: u32 = 0x150A;
@@ -131,6 +154,7 @@ const IDC_REPLACE_ONE: u16 = 1024;
 const IDC_REPLACE_ALL: u16 = 1025;
 
 /// One tab: its own edit control (so undo stays per tab), file and encoding.
+#[allow(non_snake_case)]
 struct Doc {
     edit: HWND,
     /// The Markdown preview while this tab shows it, else null. Made from the
@@ -147,6 +171,16 @@ struct Doc {
     hist: undo::History,
     /// The bracket at the caret and its partner, outlined in the editor.
     brackets: Option<(usize, usize)>,
+    DocumentId: u64,
+    Revision: u64,
+    SourceMode: MarkdownSource::Mode,
+    SpanRevision: Option<u64>,
+    RequestedRevision: Option<u64>,
+    MarkdownSpans: std::sync::Arc<[syntax::Span]>,
+    StylePrefix: usize,
+    SessionAckRevision: Option<u64>,
+    SavedFingerprint: Option<SessionRecovery::Fingerprint>,
+    RecoveryLabel: Option<String>,
 }
 
 /// Where `capture` puts the change that it found.
@@ -210,6 +244,7 @@ fn update_nav(f: impl FnOnce(&mut MenuNav)) {
     });
 }
 
+#[allow(non_snake_case)]
 pub struct App {
     pub hwnd: HWND,
     docs: Vec<Doc>,
@@ -260,6 +295,20 @@ pub struct App {
     colored_painted: bool,
     /// The line height and the y of the first visible line at the last colored paint.
     paint_line: (i32, i32),
+    MarkdownWorker: Option<MarkdownSource::Worker>,
+    NextDocumentId: u64,
+    MarkdownPainter: crate::NativeColors::Painter,
+    SessionWorker: Option<SessionRecovery::Worker>,
+    SessionReady: bool,
+    SessionGeneration: u64,
+    SessionDirty: bool,
+    SessionClosing: Option<u64>,
+    PresentationQueued: bool,
+    PresentationFlushing: bool,
+    GeometryEpoch: std::cell::Cell<u64>,
+    MarkdownGeometry: crate::VisibleGeometry::Cache,
+    #[cfg(test)]
+    PresentationRuns: u64,
 }
 
 static mut APP: *mut App = std::ptr::null_mut();
@@ -273,6 +322,7 @@ pub fn try_app() -> Option<&'static mut App> {
     unsafe { APP.as_mut() }
 }
 
+#[allow(non_snake_case)]
 pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
     unsafe {
         let settings = Settings::load();
@@ -325,6 +375,20 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
             composing: std::ptr::null_mut(),
             colored_painted: false,
             paint_line: (16, 0),
+            MarkdownWorker: None,
+            NextDocumentId: 1,
+            MarkdownPainter: crate::NativeColors::Painter::default(),
+            SessionWorker: None,
+            SessionReady: false,
+            SessionGeneration: 1,
+            SessionDirty: true,
+            SessionClosing: None,
+            PresentationQueued: false,
+            PresentationFlushing: false,
+            GeometryEpoch: std::cell::Cell::new(0),
+            MarkdownGeometry: crate::VisibleGeometry::Cache::default(),
+            #[cfg(test)]
+            PresentationRuns: 0,
         });
         APP = Box::into_raw(a);
         let a = app();
@@ -339,6 +403,18 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
             return None;
         }
         a.hwnd = hwnd;
+        let Target = hwnd as usize;
+        a.MarkdownWorker = MarkdownSource::Worker::Start(move || {
+            PostMessageW(Target as HWND, WM_MARKDOWN_READY, 0, 0);
+        }).ok();
+        if !args.print {
+            if let Some(Root) = SessionRecovery::Root() {
+                a.SessionWorker = SessionRecovery::Worker::Start(Root, a.settings.RestoreTabs, move || {
+                    PostMessageW(Target as HWND, WM_SESSION_READY, 0, 0);
+                }).ok();
+                SetTimer(hwnd, SESSION_TIMER, 2000, None);
+            }
+        }
         a.dpi = GetDpiForWindow(hwnd).max(96);
         a.chrome.set_dpi(a.dpi);
         theme::apply_window(hwnd);
@@ -441,6 +517,9 @@ fn accelerators(global: bool) -> HACCEL {
             (cs, b'Z' as u16, IDM_REDO),
             (c, b'Y' as u16, IDM_REDO),
             (c, b'D' as u16, IDM_DUPLICATE),
+            (c, b'B' as u16, IDM_MARKDOWN_BOLD),
+            (c, b'I' as u16, IDM_MARKDOWN_ITALIC),
+            (c, b'K' as u16, IDM_MARKDOWN_LINK),
             (FVIRTKEY | FSHIFT | FALT, b'F' as u16, IDM_FORMAT_JSON),
             (FVIRTKEY, VK_F5, IDM_TIME_DATE),
             (c, VK_OEM_PLUS, IDM_ZOOM_IN),
@@ -506,6 +585,12 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(edit, IDM_TIME_DATE, "Time/&date\tF5");
         add(edit, IDM_DUPLICATE, "Duplicate l&ine\tCtrl+D");
         add(edit, IDM_FORMAT_JSON, "Format &JSON\tShift+Alt+F");
+        let markup = CreatePopupMenu();
+        add(markup, IDM_MARKDOWN_BOLD, "&Bold\tCtrl+B");
+        add(markup, IDM_MARKDOWN_ITALIC, "&Italic\tCtrl+I");
+        add(markup, IDM_MARKDOWN_LINK, "&Link\tCtrl+K");
+        add(markup, IDM_MARKDOWN_CODE, "Inline &code");
+        AppendMenuW(edit, MF_POPUP, markup as usize, wide("&Markdown").as_ptr());
         sep(edit);
         add(edit, IDM_FONT, "F&ont...");
 
@@ -519,12 +604,18 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(view, IDM_STATUS_BAR, "&Status bar");
         add(view, IDM_WRAP, "&Word wrap");
         add(view, IDM_SYNTAX, "Syntax &colors");
+        let source = CreatePopupMenu();
+        add(source, IDM_SOURCE_AUTO, "&Automatic");
+        add(source, IDM_SOURCE_MARKDOWN, "&Markdown");
+        add(source, IDM_SOURCE_PLAIN, "&Plain text");
+        AppendMenuW(view, MF_POPUP, source as usize, wide("Source &language").as_ptr());
         sep(view);
         add(view, IDM_FOLDER_PANE, "&Folder pane\tCtrl+Shift+E");
         add(view, IDM_PREVIEW, "&Markdown preview	Ctrl+Shift+M");
 
         let settings = CreatePopupMenu();
         add(settings, IDM_DARK, "&Dark mode");
+        add(settings, IDM_RESTORE_TABS, "&Restore tabs on startup");
         sep(settings);
         add(settings, IDM_CHECK_UPDATES, "Check for &updates");
         add(settings, IDM_AUTO_UPDATES, "Check for updates at &startup");
@@ -538,7 +629,204 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
     }
 }
 
+#[allow(non_snake_case)]
 impl App {
+    fn MarkSession(&mut self) {
+        if self.SessionWorker.is_some() {
+            self.SessionGeneration = self.SessionGeneration.wrapping_add(1);
+            self.SessionDirty = true;
+        }
+    }
+
+    fn SessionSnapshot(&self, Closing: bool, Empty: bool) -> Option<SessionRecovery::Snapshot> {
+        if !Empty && !SessionRecovery::WithinLimits(self.docs.iter().map(|Doc| Doc.shadow.len())) { return None; }
+        let (mut Tabs, mut Changes) = (Vec::new(), Vec::new());
+        if !Empty {
+            for (Index, Doc) in self.docs.iter().enumerate() {
+                let (mut Start, mut End) = (0u32, 0u32);
+                unsafe { SendMessageW(Doc.edit, EM_GETSEL, &mut Start as *mut u32 as usize, &mut End as *mut u32 as isize); }
+                Tabs.push(SessionRecovery::Tab { Id: Doc.DocumentId, Revision: Doc.Revision, Units: Doc.shadow.len(), Path: Doc.path.clone(),
+                    Label: Doc.RecoveryLabel.clone(), Encoding: Doc.encoding.to_index() as u8,
+                    Mode: match Doc.SourceMode { MarkdownSource::Mode::Automatic => 0, MarkdownSource::Mode::Markdown => 1, MarkdownSource::Mode::PlainText => 2 },
+                    Zoom: Doc.zoom, Selection: (Start as usize, End as usize),
+                    Caret: unsafe { SendMessageW(Doc.edit, EM_GETCARETINDEX, 0, 0).max(0) as usize },
+                    TopLine: unsafe { SendMessageW(Doc.edit, EM_GETFIRSTVISIBLELINE, 0, 0).max(0) as usize },
+                    Modified: self.doc_modified(Index), Saved: Doc.SavedFingerprint });
+                if Doc.SessionAckRevision != Some(Doc.Revision) {
+                    Changes.push(SessionRecovery::Change { Id: Doc.DocumentId, Revision: Doc.Revision, Text: Doc.shadow.clone() });
+                }
+            }
+        }
+        Some(SessionRecovery::Snapshot { Generation: self.SessionGeneration, Active: if Empty { 0 } else { self.cur }, Tabs, Changes, Closing })
+    }
+
+    fn CheckpointSession(&mut self, Closing: bool, Empty: bool) -> bool {
+        if self.SessionWorker.is_none() || !self.SessionReady { return false; }
+        let Some(Snapshot) = self.SessionSnapshot(Closing, Empty) else {
+            self.set_message("This session is too large to recover. Save your files before closing, or turn off Restore tabs.");
+            return false;
+        };
+        self.SessionWorker.as_ref().expect("worker checked").Schedule(Snapshot);
+        self.SessionDirty = false;
+        if Closing {
+            self.SessionClosing = Some(self.SessionGeneration);
+            self.set_message("Keeping your tabs for next time...");
+            unsafe { EnableWindow(self.hwnd, 0); }
+        }
+        true
+    }
+
+    fn RequestWindowClose(&mut self) {
+        if self.SessionClosing.is_some() { return; }
+        if self.SessionWorker.is_some() && self.settings.RestoreTabs {
+            if !self.SessionReady {
+                self.set_message("Recovery is still loading. Your existing recovery data is safe.");
+                return;
+            }
+            self.MarkSession();
+            self.CheckpointSession(true, false);
+        } else if self.confirm_close_all() {
+            self.MarkSession();
+            if self.SessionWorker.is_none() || !self.CheckpointSession(true, true) { self.quit(); }
+        }
+    }
+
+    fn ReceiveSession(&mut self) {
+        let Restore = self.SessionWorker.as_ref().and_then(|Worker| Worker.TakeRestore());
+        if let Some(Restore) = Restore {
+            self.SessionReady = true;
+            match Restore {
+                Ok(Restored) => {
+                    let Replace = self.docs.len() == 1 && self.is_pristine(0) && !Restored.Tabs.is_empty();
+                    let Original = self.cur;
+                    if Replace {
+                        let Doc = self.docs.remove(0);
+                        unsafe { DestroyWindow(Doc.edit); }
+                        self.cur = 0;
+                    }
+                    let Selected = Restored.Active;
+                    for Restored in Restored.Tabs {
+                        let mut Meta = Restored.Meta;
+                        if Meta.Path.as_ref().is_some_and(|Path| self.docs.iter().any(|Doc| Doc.path.as_ref() == Some(Path))) {
+                            if !Meta.Modified { continue; }
+                            Meta.Label = Some(format!("Recovered {}", std::path::Path::new(Meta.Path.as_deref().unwrap_or("")).file_name().unwrap_or_default().to_string_lossy()));
+                            Meta.Path = None;
+                        }
+                        let Selection = (Meta.Selection.0.min(Restored.Text.len()), Meta.Selection.1.min(Restored.Text.len()));
+                        let Edit = self.make_edit(&Restored.Text, Selection, Meta.Modified, Meta.Zoom);
+                        let mut History = undo::History::default(); History.reset();
+                        if Meta.Modified { History.forget_saved(); }
+                        let Id = self.NextDocumentId; self.NextDocumentId += 1;
+                        self.docs.push(Doc { edit: Edit, preview: std::ptr::null_mut(), path: Meta.Path,
+                            encoding: Encoding::from_index(Meta.Encoding as u32).unwrap_or(Encoding::Utf8), zoom: Meta.Zoom,
+                            details: Vec::new(), shadow: Restored.Text, hist: History, brackets: None, DocumentId: Id, Revision: 0,
+                            SourceMode: match Meta.Mode { 1 => MarkdownSource::Mode::Markdown, 2 => MarkdownSource::Mode::PlainText, _ => MarkdownSource::Mode::Automatic },
+                            SpanRevision: None, RequestedRevision: None, MarkdownSpans: std::sync::Arc::from([]), StylePrefix: 0,
+                            SessionAckRevision: None, SavedFingerprint: Meta.Saved, RecoveryLabel: Meta.Label });
+                        unsafe {
+                            if Meta.Caret == Selection.0 { SendMessageW(Edit, EM_SETSEL, Selection.1, Selection.0 as isize); }
+                            SendMessageW(Edit, EM_SCROLLCARET, 0, 0);
+                            let Current = SendMessageW(Edit, EM_GETFIRSTVISIBLELINE, 0, 0);
+                            SendMessageW(Edit, EM_LINESCROLL, 0, Meta.TopLine as isize - Current);
+                        }
+                    }
+                    if self.docs.is_empty() { self.new_tab(); }
+                    self.switch_to(if Replace { Selected.min(self.docs.len() - 1) } else { Original.min(self.docs.len() - 1) });
+                    self.MarkSession();
+                    if Restored.Warnings > 0 { self.set_message("Some recovered tabs were kept as copies. Unreadable recovery data was left in place."); }
+                }
+                Err(_) => {
+                    self.SessionWorker.take();
+                    self.set_message("Recovery is unavailable. Save your files before closing.");
+                }
+            }
+        }
+        let Completed = self.SessionWorker.as_ref().and_then(|Worker| Worker.TakeCompletion());
+        if let Some(Completed) = Completed {
+            let StillCurrent = Completed.Revisions.is_empty() || (self.docs.len() == Completed.Revisions.len()
+                && Completed.Revisions.iter().all(|&(Id, Revision)| self.docs.iter().any(|Doc| Doc.DocumentId == Id && Doc.Revision == Revision)));
+            if Completed.Result.is_ok() {
+                for (Id, Revision) in Completed.Revisions {
+                    if let Some(Doc) = self.docs.iter_mut().find(|Doc| Doc.DocumentId == Id) {
+                        if Doc.SessionAckRevision.is_none_or(|Previous| Previous < Revision) { Doc.SessionAckRevision = Some(Revision); }
+                    }
+                }
+            } else {
+                self.SessionDirty = true;
+                self.set_message("Could not keep the latest session. Save your files before closing.");
+            }
+            if Completed.Closing && self.SessionClosing == Some(Completed.Generation) {
+                self.SessionClosing = None;
+                if Completed.Result.is_ok() && StillCurrent { self.quit(); }
+                else if Completed.Result.is_ok() {
+                    unsafe { EnableWindow(self.hwnd, 1); }
+                    self.RequestWindowClose();
+                }
+                else { unsafe { EnableWindow(self.hwnd, 1); } }
+            }
+        }
+    }
+
+    fn IsMarkdown(&self) -> bool {
+        self.docs.get(self.cur).is_some_and(|Doc| Doc.SourceMode.IsMarkdown(Doc.path.as_deref()))
+    }
+
+    fn QueueMarkdown(&self) {
+        if self.settings.syntax && self.IsMarkdown() && self.preview().is_null() {
+            unsafe { SetTimer(self.hwnd, MARKDOWN_TIMER, 120, None); }
+        }
+    }
+
+    fn ParseMarkdown(&mut self) {
+        if !self.IsMarkdown() || !self.settings.syntax || !self.preview().is_null() { return; }
+        let Doc = self.doc_mut();
+        if Doc.RequestedRevision == Some(Doc.Revision) || Doc.SpanRevision == Some(Doc.Revision) { return; }
+        Doc.RequestedRevision = Some(Doc.Revision);
+        if Doc.shadow.len() > MarkdownSource::MAX_UNITS {
+            self.set_message("This file is large. Markdown colors are paused; editing stays available.");
+            return;
+        }
+        let Job = MarkdownSource::Job { Document: Doc.DocumentId, Revision: Doc.Revision, Text: Doc.shadow.clone() };
+        if let Some(Worker) = &self.MarkdownWorker {
+            Worker.Schedule(Job);
+        } else {
+            self.set_message("Markdown colors are unavailable. You can keep editing.");
+        }
+    }
+
+    fn ReceiveMarkdown(&mut self) {
+        let Some(Result) = self.MarkdownWorker.as_ref().and_then(|Worker| Worker.Take()) else { return; };
+        let Some(Index) = self.docs.iter().position(|Doc| Doc.DocumentId == Result.Document && Doc.Revision == Result.Revision) else { return; };
+        let Doc = &mut self.docs[Index];
+        match Result.Spans {
+            Ok(Spans) => {
+                Doc.MarkdownSpans = Spans.into();
+                Doc.SpanRevision = Some(Doc.Revision);
+                Doc.StylePrefix = usize::MAX;
+                if Index == self.cur { unsafe { InvalidateRect(self.edit(), std::ptr::null(), 0); } }
+            }
+            Err(MarkdownSource::ParseError::Cancelled) => {}
+            Err(_) if Index == self.cur => self.set_message("Markdown colors are paused for this file. Editing stays available."),
+            Err(_) => {}
+        }
+    }
+
+    fn SetSourceMode(&mut self, Mode: MarkdownSource::Mode) {
+        self.doc_mut().SourceMode = Mode;
+        self.MarkSession();
+        self.doc_mut().RequestedRevision = None;
+        self.QueueMarkdown();
+        unsafe { InvalidateRect(self.edit(), std::ptr::null(), 0); }
+    }
+
+    fn Markup(&mut self, Prefix: &str, Suffix: &str, Placeholder: &str) {
+        if !self.IsMarkdown() || !self.preview().is_null() { return; }
+        let Selection = self.sel();
+        let Edit = MarkdownSource::Wrap(&self.doc().shadow, Selection, Prefix, Suffix, Placeholder);
+        self.doc_mut().hist.seal();
+        self.apply_edit(Edit);
+        self.doc_mut().hist.seal();
+    }
     fn s(&self, v: i32) -> i32 {
         muldiv(v, self.dpi as i32, 96)
     }
@@ -594,16 +882,28 @@ impl App {
     /// A new edit control (hidden). Word wrap is decided by WS_HSCROLL, so
     /// toggling it means making new controls and carrying the text across.
     fn make_edit(&self, text: &[u16], sel: (usize, usize), modified: bool, zoom: i32) -> HWND {
+        self.make_edit_as(text, sel, modified, zoom, !self.settings.wrap && crate::LongLineEdit::Eligible(text))
+    }
+
+    fn make_edit_as(&self, text: &[u16], sel: (usize, usize), modified: bool, zoom: i32, Rich: bool) -> HWND {
         unsafe {
             let mut style = WS_CHILD | WS_CLIPSIBLINGS | WS_VSCROLL | ES_MULTILINE as u32 | ES_NOHIDESEL as u32;
             if !self.settings.wrap {
                 style |= WS_HSCROLL;
             }
             let class = wide("Edit");
+            #[cfg(test)]
+            if PROFILE_AUTO_SCROLL.load(std::sync::atomic::Ordering::Relaxed) { style |= ES_AUTOHSCROLL as u32; }
             // At the editor's size before the text goes in: at width 0 a wrapped
             // text breaks after each character, and 500 KB took 9 s to wrap.
             let (x, y, w, h) = self.edit_rect();
-            let edit = CreateWindowExW(0, class.as_ptr(), std::ptr::null(), style, x, y, w, h, self.hwnd, EDIT_ID as HMENU, dialogs::hinstance(), std::ptr::null());
+            #[cfg(test)]
+            let Rich = if PROFILE_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) { PROFILE_RICH.load(std::sync::atomic::Ordering::Relaxed) } else { Rich };
+            let edit = if Rich {
+                crate::LongLineEdit::Create(self.hwnd, style, x, y, w, h, EDIT_ID, dialogs::hinstance())
+            } else {
+                CreateWindowExW(0, class.as_ptr(), std::ptr::null(), style, x, y, w, h, self.hwnd, EDIT_ID as HMENU, dialogs::hinstance(), std::ptr::null())
+            };
             SendMessageW(edit, EM_SETEXTENDEDSTYLE, ES_EX_ALLOWEOL_ALL | ES_EX_CONVERT_EOL_ON_PASTE | ES_EX_ZOOMABLE, (ES_EX_ALLOWEOL_ALL | ES_EX_CONVERT_EOL_ON_PASTE | ES_EX_ZOOMABLE) as isize);
             SendMessageW(edit, EM_SETLIMITTEXT, 0, 0);
             SendMessageW(edit, WM_SETFONT, self.font as usize, 0);
@@ -614,6 +914,14 @@ impl App {
             self.pad_edit(edit);
             if !text.is_empty() {
                 set_edit_text(edit, text);
+            }
+            // Keep the original backend if the native paragraph engine changes
+            // any source units. This also protects recovered documents.
+            if Rich && get_edit_text(edit) != text {
+                DestroyWindow(edit);
+                #[cfg(test)]
+                assert!(!PROFILE_ACTIVE.load(std::sync::atomic::Ordering::Relaxed), "profile text changed");
+                return self.make_edit_as(text, sel, modified, zoom, false);
             }
             SendMessageW(edit, EM_SETMODIFY, modified as usize, 0);
             SendMessageW(edit, EM_SETSEL, sel.0, sel.1 as isize);
@@ -633,6 +941,7 @@ impl App {
     }
 
     fn layout(&self) {
+        self.InvalidateGeometry();
         unsafe {
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(self.hwnd, &mut rc);
@@ -838,6 +1147,7 @@ impl App {
     }
 
     fn tab_title(&self, i: usize) -> String {
+        if let Some(Label) = &self.docs[i].RecoveryLabel { return Label.clone(); }
         match &self.docs[i].path {
             Some(p) => std::path::Path::new(p).file_name().map_or(p.clone(), |n| n.to_string_lossy().into_owned()),
             None => "Untitled".into(),
@@ -908,6 +1218,31 @@ impl App {
             let lines = SendMessageW(e, EM_GETFILELINECOUNT, 0, 0).max(1) as usize;
             ((end - s).saturating_sub(line_of(end) - line_of(s)), len.saturating_sub(lines - 1))
         }
+    }
+
+    fn InvalidateGeometry(&self) {
+        self.GeometryEpoch.set(self.GeometryEpoch.get().wrapping_add(1));
+    }
+
+    fn QueuePresentation(&mut self) {
+        if self.PresentationQueued { return; }
+        self.PresentationQueued = true;
+        unsafe {
+            if PostMessageW(self.hwnd, WM_PRESENTATION_READY, 0, 0) == 0 { self.FlushPresentation(); }
+        }
+    }
+
+    fn FlushPresentation(&mut self) {
+        if !self.PresentationQueued || self.PresentationFlushing || self.docs.is_empty() { return; }
+        self.PresentationQueued = false;
+        self.PresentationFlushing = true;
+        #[cfg(test)]
+        { self.PresentationRuns += 1; }
+        self.update_title();
+        self.update_status();
+        self.update_brackets();
+        self.fit_scrollbars();
+        self.PresentationFlushing = false;
     }
 
     pub fn update_status(&mut self) {
@@ -1045,17 +1380,28 @@ impl App {
         let e = self.edit();
         let Some(d) = self.docs.get_mut(self.cur) else { return };
         let typed = TYPED.with(|t| t.take());
-        let Some(c) = with_edit_text(e, |t| {
+        let Quick = typed.and_then(|Hint| crate::LongLineEdit::Typed(e, Hint, &d.shadow));
+        let Some(c) = Quick.or_else(|| with_edit_text(e, |t| {
             if let Some((s, end, len, ch)) = typed {
                 if len == d.shadow.len() && s <= end && end <= len && t.len() == len - (end - s) + 1 && t.get(s) == Some(&ch) {
                     return Some(undo::Change { pos: s, removed: d.shadow[s..end].to_vec(), inserted: vec![ch] });
                 }
             }
             undo::diff(&d.shadow, t)
-        }) else {
+        })) else {
             return;
         };
+        if !d.MarkdownSpans.is_empty() {
+            // Keep provisional colors before the edited line without copying
+            // or rebasing a document-sized span list on the input path.
+            let Lookback = c.pos.min(65_536);
+            let LineStart = d.shadow[c.pos - Lookback..c.pos].iter().rposition(|&Unit| Unit == 10 || Unit == 13)
+                .map_or(0, |Offset| c.pos - Lookback + Offset + 1);
+            d.StylePrefix = d.StylePrefix.min(LineStart);
+        }
         undo::apply(&mut d.shadow, &c);
+        d.Revision = d.Revision.wrapping_add(1);
+        d.SpanRevision = None;
         match route {
             Route::Record => d.hist.record(c),
             Route::Undone => d.hist.undone(c),
@@ -1063,6 +1409,8 @@ impl App {
         }
         // The control's own one-level undo would keep a copy of each deleted text.
         unsafe { SendMessageW(e, EM_EMPTYUNDOBUFFER, 0, 0) };
+        self.QueueMarkdown();
+        self.MarkSession();
     }
 
     /// Ctrl+Z / Ctrl+Y: take the last step back.
@@ -1085,7 +1433,7 @@ impl App {
             unsafe {
                 SendMessageW(e, EM_SETSEL, end, end as isize);
                 for _ in 0..c.inserted.len() {
-                    SendMessageW(e, WM_CHAR, 8, 1);
+                    crate::LongLineEdit::Backspace(e);
                 }
                 for &ch in &c.removed {
                     SendMessageW(e, WM_CHAR, ch as usize, 1);
@@ -1117,7 +1465,7 @@ impl App {
         }
         unsafe {
             SendMessageW(self.edit(), EM_SETSEL, s + 1, (s + 1) as isize);
-            SendMessageW(self.edit(), WM_CHAR, 8, 1);
+            crate::LongLineEdit::Backspace(self.edit());
         }
         true
     }
@@ -1295,12 +1643,15 @@ impl App {
     /// text (no preview), its file has a colored type (`syntax::kind`), no
     /// IME composition runs and Windows high contrast is off.
     fn colors_on(&self) -> bool {
-        self.settings.syntax && self.composing != self.edit() && self.preview().is_null() && self.syntax_kind().is_some() && !theme::high_contrast()
+        self.settings.syntax && self.composing != self.edit() && self.preview().is_null()
+            && (if self.IsMarkdown() { !self.doc().MarkdownSpans.is_empty() } else { self.syntax_kind().is_some() })
+            && !theme::high_contrast()
     }
 
     /// The colored file type of the active tab, by its file name.
     fn syntax_kind(&self) -> Option<syntax::Kind> {
-        self.docs.get(self.cur).and_then(|d| d.path.as_deref()).and_then(syntax::kind)
+        self.docs.get(self.cur).filter(|d| d.SourceMode != MarkdownSource::Mode::PlainText)
+            .and_then(|d| d.path.as_deref()).and_then(syntax::kind)
     }
 
     /// The editor font at the editor's zoom. The control scales the font
@@ -1373,6 +1724,95 @@ impl App {
         0
     }
 
+    /// Recolor native glyph pixels using native caret positions. Font fallback,
+    /// CJK glyphs and combining marks keep Windows' own shaping and metrics.
+    /// Bidi lines and color emoji retain native paint until run-level geometry
+    /// is available. The work budget degrades colors before delaying input.
+    fn PaintMarkdown(&mut self, Editor: HWND, Dc: HDC, Clip: &RECT) {
+        let Spans = self.doc().MarkdownSpans.clone();
+        let Prefix = self.doc().StylePrefix;
+        if Spans.is_empty() { return; }
+        let (Background, Colors) = theme::syntax_colors();
+        let StartTime = std::time::Instant::now();
+        let Font = self.syntax_font(Editor);
+        unsafe {
+            let mut View: RECT = std::mem::zeroed();
+            SendMessageW(Editor, EM_GETRECT, 0, &mut View as *mut RECT as isize);
+            let (mut SelectedStart, mut SelectedEnd) = (0u32, 0u32);
+            SendMessageW(Editor, EM_GETSEL, &mut SelectedStart as *mut u32 as usize, &mut SelectedEnd as *mut u32 as isize);
+            let OldFont = SelectObject(Dc, Font);
+            let mut Metrics: TEXTMETRICW = std::mem::zeroed();
+            GetTextMetricsW(Dc, &mut Metrics);
+            SelectObject(Dc, OldFont);
+            let First = SendMessageW(Editor, EM_GETFIRSTVISIBLELINE, 0, 0) as usize;
+            let Epoch = self.GeometryEpoch.get();
+            let Key = crate::VisibleGeometry::Key { Window: Editor as usize, Document: self.doc().DocumentId,
+                Revision: self.doc().Revision, Epoch, Font: Font as usize, Dpi: self.dpi, Zoom: self.doc().zoom,
+                View: (View.left, View.top, View.right, View.bottom), FirstLine: First, ScrollX: GetScrollPos(Editor, SB_HORZ) };
+            // A local cache cannot be borrowed by a reentrant native callback.
+            let Geometry = std::cell::RefCell::new(std::mem::take(&mut self.MarkdownGeometry));
+            Geometry.borrow_mut().Begin(Key);
+            let Calls = std::cell::Cell::new(0usize);
+            let Position = |Index: usize| -> Option<(i32, i32)> {
+                Geometry.borrow_mut().Point(Index, || {
+                    Calls.set(Calls.get() + 1);
+                    let Value = SendMessageW(Editor, EM_POSFROMCHAR, Index, 0);
+                    (Value as i32 != -1).then_some(((Value & 0xFFFF) as u16 as i16 as i32, ((Value >> 16) & 0xFFFF) as u16 as i16 as i32))
+                })
+            };
+            let LineIndex = |Line: usize| -> Option<usize> {
+                Geometry.borrow_mut().Line(Line, || {
+                    Calls.set(Calls.get() + 1);
+                    let Value = SendMessageW(Editor, EM_LINEINDEX, Line, 0) as i32;
+                    (Value >= 0).then_some(Value as usize)
+                })
+            };
+            let mut Line = First;
+            'Lines: loop {
+                if Calls.get() >= 128 || StartTime.elapsed().as_millis() >= 6 { break; }
+                let Some(LineStart) = LineIndex(Line) else { break; };
+                let Some((_, Y)) = Position(LineStart) else { break; };
+                if Y >= Clip.bottom.min(View.bottom) { break; }
+                let LineEnd = LineIndex(Line + 1).unwrap_or(self.doc().shadow.len());
+                let Height = LineIndex(Line + 1).and_then(Position).map_or(Metrics.tmHeight.max(1), |(_, NextY)| (NextY - Y).max(1));
+                if Line == First { self.paint_line = (Height, Y); }
+                Line += 1;
+                if Y + Height <= Clip.top || LineEnd - LineStart > syntax::MAX_LINE { continue; }
+                let Text = &self.docs[self.cur].shadow;
+                if Text[LineStart..LineEnd].iter().any(|Unit| matches!(Unit, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF)) { continue; }
+                let Begin = Spans.partition_point(|Span| Span.1 <= LineStart);
+                for &(Start, End, Role) in &Spans[Begin..] {
+                    if Start >= LineEnd.min(Prefix) { break; }
+                    let (Start, End) = (Start.max(LineStart), End.min(LineEnd).min(Prefix));
+                    let Ranges = if SelectedStart < SelectedEnd {
+                        [(Start, End.min(SelectedStart as usize)), (Start.max(SelectedEnd as usize), End)]
+                    } else { [(Start, End), (0, 0)] };
+                    for (mut From, End) in Ranges {
+                        while From < End {
+                            let KeepNative = |Unit: u16| matches!(Unit, 10 | 13 | 0xD800..=0xDFFF | 0xFE0F | 0x200D);
+                            if KeepNative(Text[From]) { From += 1; continue; }
+                            let mut To = From + 1;
+                            while To < End && !KeepNative(Text[To]) { To += 1; }
+                            if Calls.get() >= 128 || StartTime.elapsed().as_millis() >= 6 { break 'Lines; }
+                            if let Some((X, Row)) = Position(From) {
+                                let Right = Position(To).filter(|&(_, NextRow)| NextRow == Row).map_or(View.right, |(Right, _)| Right);
+                                let Rect = RECT { left: X.max(View.left).max(Clip.left), top: Row.max(View.top).max(Clip.top),
+                                    right: Right.min(View.right).min(Clip.right), bottom: (Row + Height).min(View.bottom).min(Clip.bottom) };
+                                if Rect.right > Rect.left && Rect.bottom > Rect.top {
+                                    self.MarkdownPainter.Paint(Dc, Rect, Background, Colors[0], Colors[Role as usize]);
+                                }
+                            }
+                            From = To;
+                        }
+                    }
+                }
+                if LineEnd >= self.doc().shadow.len() { break; }
+            }
+            if self.edit() == Editor && self.doc().DocumentId == Key.Document && self.doc().Revision == Key.Revision
+                && self.GeometryEpoch.get() == Epoch { self.MarkdownGeometry = Geometry.into_inner(); }
+        }
+    }
+
     /// The colored spans of the lines in `clip`, over the control's paint in
     /// `dc`. Positions come from GDI extents from the line start: one
     /// EM_POSFROMCHAR costs 26 to 50 µs in a big file. A selected character, a
@@ -1380,7 +1820,11 @@ impl App {
     // The line number j also gives the line's y and end: an index reads best.
     #[allow(clippy::needless_range_loop)]
     fn paint_colors(&mut self, e: HWND, dc: HDC, clip: &RECT) {
-        let Some(kind) = self.syntax_kind() else { return };
+        if self.IsMarkdown() {
+            self.PaintMarkdown(e, dc, clip);
+            return;
+        }
+        let Some(kind) = self.syntax_kind() else { return; };
         let font = self.syntax_font(e);
         let (bg, colors) = theme::syntax_colors();
         unsafe {
@@ -1600,7 +2044,12 @@ impl App {
         let edit = self.make_edit(&[], (0, 0), false, 100);
         let mut hist = undo::History::default();
         hist.reset();
-        self.docs.push(Doc { edit, preview: std::ptr::null_mut(), encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, brackets: None });
+        let DocumentId = self.NextDocumentId;
+        self.NextDocumentId += 1;
+        self.docs.push(Doc { edit, preview: std::ptr::null_mut(), encoding: Encoding::Utf8, path: None, zoom: 100,
+            details: Vec::new(), shadow: Vec::new(), hist, brackets: None, DocumentId, Revision: 0,
+            SourceMode: MarkdownSource::Mode::Automatic, SpanRevision: None, RequestedRevision: None,
+            MarkdownSpans: std::sync::Arc::from([]), StylePrefix: 0, SessionAckRevision: None, SavedFingerprint: None, RecoveryLabel: None });
         self.switch_to(self.docs.len() - 1);
     }
 
@@ -1609,6 +2058,7 @@ impl App {
             return;
         }
         self.cur = i;
+        self.doc_mut().RequestedRevision = None;
         self.bracket_rects = [None, None];
         unsafe {
             for (k, d) in self.docs.iter().enumerate() {
@@ -1622,13 +2072,15 @@ impl App {
             self.layout();
             ShowWindow(self.view(), SW_SHOW);
             SendMessageW(self.edit(), EM_SCROLLCARET, 0, 0);
-            SetFocus(self.view());
+            if GetForegroundWindow() == self.hwnd { SetFocus(self.view()); }
         }
         self.fit_scrollbars();
         self.update_title();
         self.invalidate_chrome();
         self.set_message("");
         self.update_status();
+        self.QueueMarkdown();
+        self.MarkSession();
     }
 
     /// Untouched Untitled tab: Open and drag-drop reuse it instead of adding a tab.
@@ -1650,7 +2102,8 @@ impl App {
         }
         if self.docs.len() == 1 {
             // Closing the last tab closes the window, as in Windows 11.
-            self.quit();
+            self.MarkSession();
+            if !self.CheckpointSession(true, true) { self.quit(); }
             return true;
         }
         let d = self.docs.remove(i);
@@ -1662,6 +2115,7 @@ impl App {
         }
         let next = if self.cur > i { self.cur - 1 } else { self.cur.min(self.docs.len() - 1) };
         self.switch_to(next);
+        if self.settings.RestoreTabs { self.CheckpointSession(false, false); }
         true
     }
 
@@ -1685,6 +2139,9 @@ impl App {
     }
 
     fn quit(&mut self) {
+        self.SessionWorker.take();
+        self.MarkdownWorker.take();
+        self.MarkdownPainter = crate::NativeColors::Painter::default();
         self.save_placement();
         self.settings.save();
         unsafe { DestroyWindow(self.hwnd) };
@@ -2018,6 +2475,7 @@ impl App {
         }
         if !self.load(path, forced) && !reuse {
             self.close_tab(self.cur);
+            self.set_message("Could not open the file. The original file was not changed.");
         }
     }
 
@@ -2043,8 +2501,13 @@ impl App {
             }
         };
         let enc = forced.unwrap_or_else(|| encoding::detect(&bytes));
-        let mut content = encoding::decode(&bytes, enc);
-        nul_to_space(&mut content);
+        let mut content = match encoding::DecodeForEditing(&bytes, enc) {
+            Ok(content) => content,
+            Err(message) => {
+                self.set_message(message);
+                return false;
+            }
+        };
         // A minified .json opens formatted, not marked as changed: a save
         // writes it formatted. Text that is not JSON opens as it is.
         let formatted = self.settings.format_json && json::is_json(path) && json::is_one_line(&content) && {
@@ -2056,6 +2519,18 @@ impl App {
                 _ => false,
             }
         };
+        let WantRich = !self.settings.wrap && crate::LongLineEdit::Eligible(&content);
+        let Replaced = WantRich != crate::LongLineEdit::IsRich(self.edit());
+        if Replaced {
+            let Previous = self.edit();
+            let Replacement = self.make_edit_as(&content, (0, 0), false, self.doc().zoom, WantRich);
+            if Replacement.is_null() {
+                self.set_message("Could not open the editor for this file. The original file was not changed.");
+                return false;
+            }
+            self.doc_mut().edit = Replacement;
+            unsafe { DestroyWindow(Previous); }
+        }
         // A big text needs the vertical bar on any screen. Showing it after the
         // text is in narrows the text, and a wrapped text wraps again (240 ms
         // for 500 KB). A wrong guess costs only that: fit_scrollbars corrects it.
@@ -2067,7 +2542,7 @@ impl App {
         unsafe {
             SendMessageW(e, WM_SETREDRAW, 0, 0);
             SUPPRESS.with(|f| f.set(true));
-            set_edit_text(e, &content);
+            if !Replaced { set_edit_text(e, &content); }
             SUPPRESS.with(|f| f.set(false));
             SendMessageW(e, EM_SETENDOFLINE, EC_ENDOFLINE_DETECTFROMCONTENT, 0);
             SendMessageW(e, EM_EMPTYUNDOBUFFER, 0, 0);
@@ -2077,9 +2552,12 @@ impl App {
             SendMessageW(e, WM_SETREDRAW, 1, 0);
             InvalidateRect(e, std::ptr::null(), 1);
         }
+        let SavedFingerprint = self.SessionWorker.as_ref().map(|_| SessionRecovery::Fingerprint::Of(&bytes));
         let d = self.doc_mut();
         d.path = Some(path.to_string());
         d.encoding = enc;
+        d.SavedFingerprint = SavedFingerprint;
+        d.RecoveryLabel = None;
         // The toggled `<details>` numbers belong to the text that this load replaced.
         d.details.clear();
         d.hist.reset();
@@ -2087,6 +2565,18 @@ impl App {
         let log = text::is_log_file(&content);
         let end = content.len();
         d.shadow = content;
+        d.Revision = d.Revision.wrapping_add(1);
+        d.SpanRevision = None;
+        d.RequestedRevision = None;
+        d.MarkdownSpans = std::sync::Arc::from([]);
+        d.StylePrefix = 0;
+        if Replaced {
+            self.layout();
+            unsafe {
+                ShowWindow(e, SW_SHOW);
+                if GetForegroundWindow() == self.hwnd { SetFocus(e); }
+            }
+        }
         if log {
             unsafe {
                 SendMessageW(e, EM_SETSEL, end, end as isize);
@@ -2099,8 +2589,10 @@ impl App {
         self.update_title();
         self.invalidate_chrome();
         self.set_message(if formatted { "Formatted the minified JSON. Save keeps the new layout." } else { "" });
+        self.QueueMarkdown();
         self.update_status();
         self.fit_scrollbars();
+        self.MarkSession();
         true
     }
 
@@ -2124,6 +2616,8 @@ impl App {
         let moved = d.path.as_deref().map(|p| std::path::Path::new(p).parent()) != Some(std::path::Path::new(path).parent());
         d.path = Some(path.to_string());
         d.encoding = enc;
+        d.SavedFingerprint = Some(SessionRecovery::Fingerprint::Of(&bytes));
+        d.RecoveryLabel = None;
         settings::add_recent(path);
         if moved {
             // Pictures and relative links resolve against the new folder.
@@ -2134,6 +2628,8 @@ impl App {
         self.update_title();
         self.invalidate_chrome();
         self.update_status();
+        self.QueueMarkdown();
+        self.MarkSession();
         true
     }
 
@@ -2541,6 +3037,12 @@ impl App {
             en(IDM_REDO, editing && self.doc().hist.can_redo());
             en(IDM_DUPLICATE, editing);
             en(IDM_FORMAT_JSON, has_text);
+            for Command in [IDM_MARKDOWN_BOLD, IDM_MARKDOWN_ITALIC, IDM_MARKDOWN_LINK, IDM_MARKDOWN_CODE] {
+                en(Command, editing && self.IsMarkdown());
+            }
+            ck(IDM_SOURCE_AUTO, self.doc().SourceMode == MarkdownSource::Mode::Automatic);
+            ck(IDM_SOURCE_MARKDOWN, self.doc().SourceMode == MarkdownSource::Mode::Markdown);
+            ck(IDM_SOURCE_PLAIN, self.doc().SourceMode == MarkdownSource::Mode::PlainText);
             en(IDM_CUT, editing && has_sel);
             en(IDM_COPY, has_sel);
             en(IDM_DELETE, editing && has_sel);
@@ -2557,6 +3059,7 @@ impl App {
             ck(IDM_SYNTAX, self.settings.syntax);
             ck(IDM_STATUS_BAR, self.settings.status_bar);
             ck(IDM_DARK, self.settings.dark);
+            ck(IDM_RESTORE_TABS, self.settings.RestoreTabs);
             ck(IDM_AUTO_UPDATES, self.settings.check_updates);
             ck(IDM_AUTO_FORMAT_JSON, self.settings.format_json);
             ck(IDM_FOLDER_PANE, self.pane_on());
@@ -2635,6 +3138,28 @@ impl App {
                     self.apply_edit(ed);
                 }
                 IDM_FORMAT_JSON => self.format_json(),
+                IDM_RESTORE_TABS => {
+                    self.settings.RestoreTabs = !self.settings.RestoreTabs;
+                    self.settings.save();
+                    self.MarkSession();
+                    if self.settings.RestoreTabs && self.SessionWorker.is_none() {
+                        if let Some(Root) = SessionRecovery::Root() {
+                            let Target = self.hwnd as usize;
+                            self.SessionReady = false;
+                            self.SessionWorker = SessionRecovery::Worker::Start(Root, true, move || {
+                                PostMessageW(Target as HWND, WM_SESSION_READY, 0, 0);
+                            }).ok();
+                            SetTimer(self.hwnd, SESSION_TIMER, 2000, None);
+                        }
+                    }
+                }
+                IDM_MARKDOWN_BOLD => self.Markup("**", "**", "text"),
+                IDM_MARKDOWN_ITALIC => self.Markup("*", "*", "text"),
+                IDM_MARKDOWN_LINK => self.Markup("[", "](https://example.com)", "link text"),
+                IDM_MARKDOWN_CODE => self.Markup("`", "`", "code"),
+                IDM_SOURCE_AUTO => self.SetSourceMode(MarkdownSource::Mode::Automatic),
+                IDM_SOURCE_MARKDOWN => self.SetSourceMode(MarkdownSource::Mode::Markdown),
+                IDM_SOURCE_PLAIN => self.SetSourceMode(MarkdownSource::Mode::PlainText),
                 IDM_CUT => {
                     SendMessageW(e, WM_CUT, 0, 0);
                 }
@@ -2663,6 +3188,8 @@ impl App {
                 IDM_WRAP => self.toggle_wrap(),
                 IDM_SYNTAX => {
                     self.settings.syntax = !self.settings.syntax;
+                    self.doc_mut().RequestedRevision = None;
+                    self.QueueMarkdown();
                     InvalidateRect(self.edit(), std::ptr::null(), 0);
                 }
                 IDM_FONT => self.choose_font(),
@@ -2789,6 +3316,7 @@ pub fn wait_shell_recent() {
 /// The EDIT control ends its text at the first U+0000, so a file with a NUL
 /// would show only its start, and a save would cut the file there. A space
 /// keeps the rest of the text and its offsets.
+#[cfg(test)]
 fn nul_to_space(text: &mut [u16]) {
     for c in text.iter_mut().filter(|c| **c == 0) {
         *c = b' ' as u16;
@@ -3104,6 +3632,23 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             0
         }
+        WM_TIMER if wparam == MARKDOWN_TIMER => {
+            KillTimer(hwnd, MARKDOWN_TIMER);
+            a.ParseMarkdown();
+            0
+        }
+        WM_MARKDOWN_READY => {
+            a.ReceiveMarkdown();
+            0
+        }
+        WM_SESSION_READY => { a.ReceiveSession(); 0 }
+        WM_PRESENTATION_READY => { a.FlushPresentation(); 0 }
+        WM_TIMER if wparam == SESSION_TIMER => {
+            if a.SessionReady && a.SessionDirty && a.settings.RestoreTabs && a.SessionClosing.is_none() {
+                a.CheckpointSession(false, false);
+            }
+            0
+        }
         WM_ERASEBKGND => 1,
         WM_CTLCOLOREDIT => theme::edit_color(wparam as HDC).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam)),
         WM_SIZE => {
@@ -3133,18 +3678,21 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let from = lparam as HWND;
             // Null = a menu or accelerator command (a tab with no preview has a null one too).
             if !from.is_null() && a.docs.iter().any(|d| d.edit == from || d.preview == from) {
+                if crate::LongLineEdit::UpdatingPalette() { return 0; }
+                #[cfg(test)]
+                if PROFILE_NATIVE_ONLY.load(std::sync::atomic::Ordering::Relaxed) { return 0; }
                 if lparam as HWND == a.edit() {
                     if code == EN_CHANGE {
+                        crate::LongLineEdit::Invalidate(from);
                         EDITED.with(|f| f.set(true));
                         if !SUPPRESS.with(|f| f.get()) {
                             a.capture(Route::Record);
                         }
-                        a.update_title();
-                        a.update_status();
-                        a.update_brackets();
+                        a.QueuePresentation();
                     }
                     if matches!(code, EN_CHANGE | EN_HSCROLL | EN_VSCROLL) {
-                        a.fit_scrollbars();
+                        if code != EN_CHANGE { a.InvalidateGeometry(); }
+                        a.QueuePresentation();
                     }
                 }
                 return 0;
@@ -3238,12 +3786,19 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_CLOSE => {
-            if a.confirm_close_all() {
-                a.quit();
-            }
+            a.RequestWindowClose();
             0
         }
-        WM_QUERYENDSESSION => a.confirm_close_all() as isize,
+        WM_QUERYENDSESSION => {
+            if a.SessionWorker.is_some() && a.settings.RestoreTabs {
+                if !a.SessionReady { return 0; }
+                a.MarkSession();
+                match a.SessionSnapshot(false, false) {
+                    Some(snapshot) => a.SessionWorker.as_ref().expect("worker checked").Flush(snapshot, std::time::Duration::from_secs(3)) as isize,
+                    None => 0,
+                }
+            } else { a.confirm_close_all() as isize }
+        }
         WM_ENDSESSION => {
             if wparam != 0 {
                 a.save_placement();
@@ -3312,14 +3867,15 @@ fn nav_key_target(state: &MenuNav, vk: u16) -> Option<usize> {
 /// The edit control has no caret-moved notification; Notepad watches the
 /// caret's accessibility location events instead.
 unsafe extern "system" fn caret_event(_: HWINEVENTHOOK, _: u32, hwnd: HWND, id_object: i32, _: i32, _: u32, _: u32) {
+    #[cfg(test)]
+    if PROFILE_NATIVE_ONLY.load(std::sync::atomic::Ordering::Relaxed) { return; }
     if id_object == OBJID_CARET {
         if let Some(a) = try_app() {
             if hwnd == a.edit() {
-                a.update_status();
                 let caret = SendMessageW(hwnd, EM_GETCARETINDEX, 0, 0) as usize;
                 a.doc_mut().hist.caret_moved(caret);
-                a.update_brackets();
-                a.fit_scrollbars(); // typing past the edge scrolls sideways
+                a.QueuePresentation();
+                a.MarkSession();
             }
         }
     }
@@ -3556,6 +4112,11 @@ unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             InvalidateRect(hwnd, std::ptr::null(), 0);
         }
         if hwnd == a.edit() {
+            if matches!(msg, WM_SIZE | WM_SETFONT | WM_THEMECHANGED | WM_HSCROLL | WM_VSCROLL | WM_MOUSEWHEEL
+                | EM_SETRECT | EM_SETRECTNP | EM_SETMARGINS | EM_SETZOOM | EM_SCROLLCARET | WM_IME_STARTCOMPOSITION_ | WM_IME_ENDCOMPOSITION_) {
+                a.InvalidateGeometry();
+            }
+            if matches!(msg, WM_PAINT | WM_PRINTCLIENT) { a.FlushPresentation(); }
             if msg == WM_IME_STARTCOMPOSITION_ {
                 a.composing = hwnd;
             }
@@ -3590,6 +4151,25 @@ unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lp
 }
 
 /// The editor's own message handling, with or without colors.
+#[allow(non_snake_case)]
+unsafe fn CaptureRichEdit(Window: HWND, Before: Option<u64>) {
+    #[cfg(test)]
+    if PROFILE_NATIVE_ONLY.load(std::sync::atomic::Ordering::Relaxed) { return; }
+    if SUPPRESS.with(|Flag| Flag.get()) || crate::LongLineEdit::UpdatingPalette() { return; }
+    let Some(Before) = Before else { return; };
+    if let Some(App) = try_app() {
+        if App.edit() != Window || App.doc().Revision != Before { return; }
+        // RichEdit can defer EN_CHANGE while hidden or with redraw disabled.
+        // A synchronous notification already advanced the document revision.
+        App.capture(Route::Record);
+        if App.doc().Revision != Before {
+            EDITED.with(|Flag| Flag.set(true));
+            App.QueuePresentation();
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     const EM_CANUNDO_: u32 = 0x00C6;
     const EM_UNDO_: u32 = 0x00C7;
@@ -3606,10 +4186,22 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                 // the control's Delete wraps to the end of the text (85 ms on 500 KB).
                 WM_KEYDOWN if wparam == VK_DELETE as usize && GetKeyState(VK_SHIFT as i32) >= 0 && GetKeyState(VK_CONTROL as i32) >= 0 && a.fast_delete() => return 0,
                 WM_CHAR if wparam == 9 && !SUPPRESS.with(|f| f.get()) && a.tab_key(GetKeyState(VK_SHIFT as i32) < 0) => return 0,
+                WM_CHAR if wparam == 8 && crate::LongLineEdit::IsRich(hwnd) => return DefSubclassProc(hwnd, msg, wparam, lparam),
+                WM_KEYDOWN if wparam == VK_BACK as usize && crate::LongLineEdit::IsRich(hwnd) => {
+                    let (s, end) = a.sel();
+                    let Before = Some(a.doc().Revision);
+                    TYPED.with(|t| t.set(Some((s, end, GetWindowTextLengthW(hwnd).max(0) as usize, 8))));
+                    let result = DefSubclassProc(hwnd, msg, wparam, lparam);
+                    CaptureRichEdit(hwnd, Before);
+                    TYPED.with(|t| t.set(None));
+                    return result;
+                }
                 WM_CHAR if wparam >= 32 && !(0xD800..0xE000).contains(&wparam) => {
                     let (s, e) = a.sel();
+                    let Before = crate::LongLineEdit::IsRich(hwnd).then(|| a.doc().Revision);
                     TYPED.with(|t| t.set(Some((s, e, GetWindowTextLengthW(hwnd).max(0) as usize, wparam as u16))));
                     let r = DefSubclassProc(hwnd, msg, wparam, lparam);
+                    CaptureRichEdit(hwnd, Before);
                     TYPED.with(|t| t.set(None));
                     return r;
                 }
@@ -3617,7 +4209,14 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
             }
         }
     }
+    let Mutates = matches!(msg, WM_CHAR | WM_PASTE | WM_CUT | WM_CLEAR | EM_REPLACESEL | WM_SETTEXT | WM_IME_CHAR_)
+        || (msg == WM_KEYDOWN && wparam == VK_DELETE as usize)
+        || (msg == 0x010F && lparam & 0x0800 != 0); // WM_IME_COMPOSITION, GCS_RESULTSTR
+    let Before = if Mutates && crate::LongLineEdit::IsRich(hwnd) {
+        try_app().filter(|App| App.edit() == hwnd && App.preview().is_null()).map(|App| App.doc().Revision)
+    } else { None };
     let r = DefSubclassProc(hwnd, msg, wparam, lparam);
+    CaptureRichEdit(hwnd, Before);
     if msg == WM_PAINT {
         if let Some(a) = try_app() {
             if hwnd == a.edit() {
@@ -3786,6 +4385,10 @@ mod tests {
     use super::{nav_key_target, MenuNav, MENU_COUNT};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_LEFT, VK_RIGHT};
 
+    // Native app instances share APP and process-wide test environment variables.
+    #[allow(non_upper_case_globals)]
+    static AppTestLock: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn a_second_quick_left_steps_from_the_popup_that_opens_next() {
         // View (2) is open; the first Left asked for Edit (1). The second Left
@@ -3884,5 +4487,186 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         super::write_file(&path, b"hello").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"hello");
+    }
+
+    #[test]
+    #[ignore = "isolated Windows editing profile"]
+    #[allow(non_snake_case)]
+    fn LongLineProfile() {
+        let _Guard = AppTestLock.lock().unwrap();
+        use super::*;
+        use std::sync::atomic::Ordering;
+        unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32); }
+        let Key = format!("Software\\qck\\QckPad.Profile.{}", std::process::id());
+        std::env::set_var("RENOTEPAD_KEY", &Key);
+        std::env::set_var("QCKPAD_SESSION_DIR", "off");
+        PROFILE_ACTIVE.store(true, Ordering::Relaxed);
+        let Path = std::env::temp_dir().join(format!("QckPad-LongLine-{}.txt", std::process::id()));
+        std::fs::write(&Path, vec![b'x'; 1 << 20]).unwrap();
+        for (Name, Native, Wrap, Status, AutoScroll, Rich) in [
+            ("normal", false, false, true, false, false),
+            ("native-only", true, false, false, false, false),
+            ("no-status", false, false, false, false, false),
+            ("wrapped", false, true, true, false, false),
+            ("auto-scroll", false, false, true, true, false),
+            ("rich-edit", false, false, true, true, true),
+            ("rich-native-only", true, false, false, true, true),
+        ] {
+            PROFILE_NATIVE_ONLY.store(Native, Ordering::Relaxed);
+            PROFILE_AUTO_SCROLL.store(AutoScroll, Ordering::Relaxed);
+            PROFILE_RICH.store(Rich, Ordering::Relaxed);
+            let Settings = settings::Settings { wrap: Wrap, status_bar: Status, check_updates: false,
+                folder_pane: false, ..settings::Settings::default() };
+            Settings.save();
+            settings::set_recent_imported();
+            let Args = text::Args { file: Some(Path.to_string_lossy().into_owned()), ..text::Args::default() };
+            create(SW_HIDE, &Args).unwrap();
+            let Editor = app().edit();
+            assert_eq!(unsafe { GetWindowTextLengthW(Editor) }, 1 << 20);
+            let mut Times = Vec::new();
+            for Index in 0..28 {
+                let Position = (1 << 19) + Index;
+                unsafe { SendMessageW(Editor, EM_SETSEL, Position, Position as isize); }
+                let Start = std::time::Instant::now();
+                unsafe { SendMessageW(Editor, WM_CHAR, b'z' as usize, 1); }
+                app().FlushPresentation();
+                if Index >= 4 { Times.push(Start.elapsed().as_secs_f64() * 1000.0); }
+                if !Native { assert_eq!(app().doc().shadow.len(), (1 << 20) + Index + 1); }
+                unsafe {
+                    let mut Message: MSG = std::mem::zeroed();
+                    while PeekMessageW(&mut Message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        if Message.message != WM_QUIT { TranslateMessage(&Message); DispatchMessageW(&Message); }
+                    }
+                }
+            }
+            Times.sort_by(f64::total_cmp);
+            println!("[QckPad:LongLine] {{\"Case\":\"{Name}\",\"MedianMs\":{},\"P95Ms\":{},\"MaxMs\":{}}}", Times[12], Times[22], Times[23]);
+            if Name == "normal" || Name == "rich-edit" {
+                let mut Backspaces = Vec::new();
+                for _ in 0..12 {
+                    let Start = std::time::Instant::now();
+                    unsafe { crate::LongLineEdit::Backspace(Editor); }
+                    app().FlushPresentation();
+                    Backspaces.push(Start.elapsed().as_secs_f64() * 1000.0);
+                }
+                Backspaces.sort_by(f64::total_cmp);
+                assert_eq!(app().doc().shadow.len(), (1 << 20) + 16);
+                println!("[QckPad:LongLine] {{\"Case\":\"{Name}-backspace\",\"MedianMs\":{},\"P95Ms\":{},\"MaxMs\":{}}}", Backspaces[6], Backspaces[11], Backspaces[11]);
+            }
+            app().quit();
+        }
+        PROFILE_NATIVE_ONLY.store(false, Ordering::Relaxed);
+        PROFILE_AUTO_SCROLL.store(false, Ordering::Relaxed);
+        PROFILE_RICH.store(false, Ordering::Relaxed);
+        PROFILE_ACTIVE.store(false, Ordering::Relaxed);
+        let _ = std::fs::remove_file(Path);
+        unsafe {
+            windows_sys::Win32::System::Registry::RegDeleteTreeW(windows_sys::Win32::System::Registry::HKEY_CURRENT_USER, wide(&Key).as_ptr());
+            windows_sys::Win32::System::Com::CoUninitialize();
+        }
+    }
+
+    #[test]
+    #[allow(non_snake_case)]
+    fn PresentationRequestsCoalesceWhileUndoAndTextStayImmediate() {
+        let _Guard = AppTestLock.lock().unwrap();
+        use super::*;
+        unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32); }
+        let Key = format!("Software\\qck\\QckPad.Presentation.{}", std::process::id());
+        std::env::set_var("RENOTEPAD_KEY", &Key);
+        std::env::set_var("QCKPAD_SESSION_DIR", "off");
+        create(SW_HIDE, &text::Args::default()).unwrap();
+        app().FlushPresentation();
+        let Before = app().PresentationRuns;
+        for _ in 0..100 { app().QueuePresentation(); }
+        assert_eq!(app().PresentationRuns, Before);
+        let Editor = app().edit();
+        unsafe { SendMessageW(Editor, WM_CHAR, b'X' as usize, 1); }
+        assert_eq!(app().doc().shadow, vec![b'X' as u16]);
+        assert!(app().doc().hist.can_undo());
+        assert_eq!(app().PresentationRuns, Before);
+        unsafe { SendMessageW(app().hwnd, WM_PRESENTATION_READY, 0, 0); }
+        assert_eq!(app().PresentationRuns, Before + 1);
+        app().undo(false);
+        assert!(app().doc().shadow.is_empty());
+        app().quit();
+        unsafe {
+            windows_sys::Win32::System::Registry::RegDeleteTreeW(windows_sys::Win32::System::Registry::HKEY_CURRENT_USER, wide(&Key).as_ptr());
+            windows_sys::Win32::System::Com::CoUninitialize();
+        }
+    }
+
+    #[test]
+    #[allow(non_snake_case)]
+    fn CachedNativePixelsMatchFreshGeometryAfterLayoutChanges() {
+        let _Guard = AppTestLock.lock().unwrap();
+        use super::*;
+        unsafe fn Frame(Editor: HWND) -> Vec<u32> {
+            let mut Rect: RECT = std::mem::zeroed(); GetClientRect(Editor, &mut Rect);
+            let (Width, Height) = (Rect.right.max(1), Rect.bottom.max(1));
+            let Source = GetDC(Editor); let Dc = CreateCompatibleDC(Source);
+            let mut Info: BITMAPINFO = std::mem::zeroed();
+            Info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            Info.bmiHeader.biWidth = Width; Info.bmiHeader.biHeight = -Height;
+            Info.bmiHeader.biPlanes = 1; Info.bmiHeader.biBitCount = 32;
+            let mut Pixels = std::ptr::null_mut();
+            let Bitmap = CreateDIBSection(Source, &Info, DIB_RGB_COLORS, &mut Pixels, std::ptr::null_mut(), 0);
+            assert!(!Dc.is_null() && !Bitmap.is_null());
+            let Previous = SelectObject(Dc, Bitmap);
+            std::ptr::write_bytes(Pixels, 0, Width as usize * Height as usize * 4);
+            SendMessageW(Editor, WM_PRINTCLIENT, Dc as usize, (PRF_CLIENT_ | PRF_ERASEBKGND_) as isize);
+            GdiFlush();
+            let Result = std::slice::from_raw_parts(Pixels.cast::<u32>(), Width as usize * Height as usize).to_vec();
+            SelectObject(Dc, Previous); DeleteObject(Bitmap); DeleteDC(Dc); ReleaseDC(Editor, Source);
+            Result
+        }
+        unsafe fn Verify(Label: &str) {
+            let Editor = app().edit();
+            for _ in 0..4 { Frame(Editor); }
+            let Before = app().MarkdownGeometry.Queries();
+            let Cached = Frame(Editor);
+            assert_eq!(app().MarkdownGeometry.Queries(), Before, "unchanged geometry missed cache: {Label}");
+            app().MarkdownGeometry = crate::VisibleGeometry::Cache::default();
+            for _ in 0..4 { Frame(Editor); }
+            let Fresh = Frame(Editor);
+            assert_eq!(Cached, Fresh, "cached pixels differ: {Label}");
+        }
+        unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32); }
+        let Key = format!("Software\\qck\\QckPad.Geometry.{}", std::process::id());
+        std::env::set_var("RENOTEPAD_KEY", &Key); std::env::set_var("QCKPAD_SESSION_DIR", "off");
+        let Source: Vec<u16> = format!("# Heading 日本語\r\nA **bold** word with `code` and 😀.\r\n{}{}",
+            "Plain text for scrolling.\r\n".repeat(100), "long text ".repeat(7000)).encode_utf16().collect();
+        let Path = scratch("geometry.md");
+        std::fs::write(&Path, String::from_utf16(&Source).unwrap()).unwrap();
+        create(SW_HIDE, &text::Args { file: Some(Path.clone()), ..text::Args::default() }).unwrap();
+        assert!(crate::LongLineEdit::IsRich(app().edit()));
+        let Spans = MarkdownSource::Parse(&Source).unwrap();
+        app().doc_mut().MarkdownSpans = Spans.into();
+        app().doc_mut().StylePrefix = Source.len();
+        let Modified = app().modified();
+        unsafe {
+            Verify("initial");
+            SendMessageW(app().edit(), EM_SETSEL, 2, 9); Verify("selection");
+            SendMessageW(app().edit(), EM_LINESCROLL, 0, 10); Verify("vertical scroll");
+            SendMessageW(app().edit(), EM_LINESCROLL, 8, 0); Verify("horizontal scroll");
+            app().toggle_wrap(); Verify("wrap on");
+            app().toggle_wrap(); Verify("wrap off");
+            app().set_zoom(150); Verify("zoom");
+            app().toggle_dark(); Verify("theme");
+            app().settings.point_size += 10; app().make_font(); Verify("font");
+            SetWindowPos(app().hwnd, std::ptr::null_mut(), 0, 0, 900, 700, SWP_NOZORDER | SWP_NOACTIVATE);
+            Verify("resize");
+            let Rect = RECT { left: 0, top: 0, right: 980, bottom: 650 };
+            let Dpi = if app().dpi == 144 { 192 } else { 144 };
+            SendMessageW(app().hwnd, WM_DPICHANGED, Dpi | (Dpi << 16), &Rect as *const _ as isize);
+            Verify("DPI");
+        }
+        assert_eq!(app().doc().shadow, Source); assert_eq!(app().modified(), Modified);
+        app().quit();
+        std::fs::remove_file(Path).unwrap();
+        unsafe {
+            windows_sys::Win32::System::Registry::RegDeleteTreeW(windows_sys::Win32::System::Registry::HKEY_CURRENT_USER, wide(&Key).as_ptr());
+            windows_sys::Win32::System::Com::CoUninitialize();
+        }
     }
 }

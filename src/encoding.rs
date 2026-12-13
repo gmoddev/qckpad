@@ -75,6 +75,23 @@ fn is_text_unicode(bytes: &[u8]) -> bool {
     hit && !(result == IS_TEXT_UNICODE_STATISTICS && len < 100)
 }
 
+/// Refuse input that the native editor could only expose after a lossy change.
+#[allow(non_snake_case)]
+pub fn DecodeForEditing(Bytes: &[u8], Encoding: Encoding) -> Result<Vec<u16>, &'static str> {
+    if matches!(Encoding, Encoding::Utf16Le | Encoding::Utf16Be) && !Bytes.len().is_multiple_of(2) {
+        return Err("This UTF-16 file has an incomplete character. It was not opened or changed.");
+    }
+    if matches!(Encoding, Encoding::Utf8 | Encoding::Utf8Bom)
+        && std::str::from_utf8(Bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(Bytes)).is_err() {
+        return Err("This file is not valid UTF-8. Choose its encoding before editing it.");
+    }
+    let Text = decode(Bytes, Encoding);
+    if Text.contains(&0) {
+        return Err("This file contains null characters that the editor cannot preserve. The file was not changed.");
+    }
+    Ok(Text)
+}
+
 /// Bytes -> UTF-16 text for the edit control. BOMs are stripped.
 pub fn decode(bytes: &[u8], enc: Encoding) -> Vec<u16> {
     match enc {
@@ -244,5 +261,15 @@ mod tests {
         assert_eq!(decode(&bom, Encoding::Utf8Bom), w(text));
         let invalid = b"ok \xC3( \xF0\x9F end";
         assert_eq!(decode(invalid, Encoding::Utf8), String::from_utf8_lossy(invalid).encode_utf16().collect::<Vec<u16>>());
+    }
+
+    #[test]
+    fn editing_refuses_lossy_or_truncated_input() {
+        assert!(super::DecodeForEditing(b"a\0b", Encoding::Utf8).is_err());
+        assert!(super::DecodeForEditing(&[0xFF, 0xFE, 65], Encoding::Utf16Le).is_err());
+        assert!(super::DecodeForEditing(&[0xEF, 0xBB, 0xBF, 0xFF], Encoding::Utf8Bom).is_err());
+        let source = "日本語 😀\r\nnext\n";
+        let text = super::DecodeForEditing(source.as_bytes(), Encoding::Utf8).unwrap();
+        assert_eq!(encode(&text, Encoding::Utf8, false).unwrap(), source.as_bytes());
     }
 }

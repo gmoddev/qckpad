@@ -7,22 +7,22 @@
 ; an installer make itself the default, so the last page offers to open the
 ; Default apps page instead.
 
-#define AppName "RENotepad"
-#define AppExe "RENotepad.exe"
-#define AppPublisher "Nikko Gonzales"
-#define AppURL "https://github.com/nikkoxgonzales/RENotepad"
+#define AppName "QckPad"
+#define AppExe "QckPad.exe"
+#define AppPublisher "qck"
+#define AppURL "https://github.com/gmoddev/qckpad"
 #define ExePath AddBackslash(SourcePath) + "..\target\release\" + AppExe
 #ifndef AppVersion
   #define AppVersion GetStringFileInfo(ExePath, "ProductVersion")
 #endif
 ; One ProgID for every text type: "Text Document" with the system text icon.
-#define ProgId "RENotepad.txt"
+#define ProgId "qck.QckPad.txt"
 ; Must match APP_ID in src/jumplist.rs: the taskbar button and jump list hang off it.
-#define AppUserModelId "NikkoGonzales.RENotepad"
-#define CapKey "Software\Nikko Gonzales\RENotepad\Capabilities"
+#define AppUserModelId "qck.QckPad"
+#define CapKey "Software\qck\QckPad.Install\Capabilities"
 
 [Setup]
-AppId={{9562D408-3BDB-4707-8F3C-5AD893972561}
+AppId={{E156CA69-729B-4C97-A581-0F0FF8C05A12}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
@@ -30,9 +30,9 @@ AppPublisher={#AppPublisher}
 AppPublisherURL={#AppURL}
 AppSupportURL={#AppURL}/issues
 AppUpdatesURL={#AppURL}/releases
-AppCopyright=© 2026 {#AppPublisher}. MIT licensed.
+AppCopyright=© 2026 Nikko Gonzales and QckPad contributors. MIT licensed.
 VersionInfoVersion={#AppVersion}
-DefaultDirName={autopf}\{#AppName}
+DefaultDirName={autopf}\qck\{#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
@@ -54,11 +54,12 @@ OutputBaseFilename={#AppName}-{#AppVersion}-setup
 [Tasks]
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: importpins; Description: "Bring over the files pinned to Notepad's taskbar jump list"; GroupDescription: "Notepad:"; Check: NotepadPinsNotImported
-Name: editwith; Description: "Add ""Edit with RENotepad"" to the right-click menu of every file"; GroupDescription: "Shell:"; Flags: unchecked
+Name: editwith; Description: "Add ""Edit with QckPad"" to the right-click menu of every file"; GroupDescription: "Shell:"; Flags: unchecked
 
 [Files]
 Source: "{#ExePath}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\NOTICE.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; AppUserModelID: "{#AppUserModelId}"
@@ -87,11 +88,11 @@ Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}"; ValueType: string;
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExe},0"
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""
 ; Settings > Default apps.
-Root: HKA; Subkey: "Software\Nikko Gonzales"; Flags: uninsdeletekeyifempty
-Root: HKA; Subkey: "Software\Nikko Gonzales\RENotepad"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\qck"; Flags: uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\qck\QckPad.Install"; Flags: uninsdeletekey
 Root: HKA; Subkey: "{#CapKey}"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#AppName}"
 Root: HKA; Subkey: "{#CapKey}"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\{#AppExe},0"
-Root: HKA; Subkey: "{#CapKey}"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Windows 10's Notepad, reverse-engineered and rebuilt in Rust, with the Windows 11 look."
+Root: HKA; Subkey: "{#CapKey}"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Native text and Markdown editor. Based on RENotepad."
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#AppName}"; ValueData: "{#CapKey}"; Flags: uninsdeletevalue
 {#Ext("txt")}
 {#Ext("log")}
@@ -99,6 +100,7 @@ Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueNa
 {#Ext("cfg")}
 {#Ext("conf")}
 {#Ext("md")}
+{#Ext("markdown")}
 {#Ext("csv")}
 {#Ext("tsv")}
 {#Ext("json")}
@@ -111,12 +113,12 @@ Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueNa
 {#Ext("nfo")}
 {#Ext("srt")}
 ; Optional "Edit with RENotepad" on every file.
-Root: HKA; Subkey: "Software\Classes\*\shell\RENotepad"; ValueType: string; ValueName: ""; ValueData: "Edit with {#AppName}"; Flags: uninsdeletekey; Tasks: editwith
-Root: HKA; Subkey: "Software\Classes\*\shell\RENotepad"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#AppExe},0"; Tasks: editwith
-Root: HKA; Subkey: "Software\Classes\*\shell\RENotepad\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: editwith
+Root: HKA; Subkey: "Software\Classes\*\shell\QckPad"; ValueType: string; ValueName: ""; ValueData: "Edit with {#AppName}"; Flags: uninsdeletekey; Tasks: editwith
+Root: HKA; Subkey: "Software\Classes\*\shell\QckPad"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#AppExe},0"; Tasks: editwith
+Root: HKA; Subkey: "Software\Classes\*\shell\QckPad\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: editwith
 ; Offered once, checked or not: after that the box is gone, so an upgrade (also a
 ; silent one, which takes the default tasks) doesn't pin what you declined or unpinned.
-Root: HKCU; Subkey: "Software\RENotepad"; ValueType: dword; ValueName: "fNotepadPinsImported"; ValueData: 1; Check: NotepadPinsNotImported
+Root: HKCU; Subkey: "Software\qck\QckPad"; ValueType: dword; ValueName: "fNotepadPinsImported"; ValueData: 1; Check: NotepadPinsNotImported
 
 [Run]
 ; Notepad's pins go to the user who ran Setup, also when it's elevated for all users.
@@ -127,7 +129,7 @@ Filename: "{code:DefaultAppsUri}"; Description: "Choose {#AppName} as the defaul
 [Code]
 function NotepadPinsNotImported: Boolean;
 begin
-  Result := not RegValueExists(HKCU, 'Software\RENotepad', 'fNotepadPinsImported');
+  Result := not RegValueExists(HKCU, 'Software\qck\QckPad', 'fNotepadPinsImported');
 end;
 
 // Windows 11 opens RENotepad's own page; Windows 10 opens the Default apps list.

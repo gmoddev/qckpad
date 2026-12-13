@@ -1,5 +1,35 @@
 # Changelog
 
+- 2026-12-13 - 0.3.0:
+  - Initialize replacement editors once while retaining exact text checks.
+  - Cache CRLF source-coordinate indexes and invalidate them across native edits.
+  - Coalesce status and decoration updates while capturing text and undo immediately.
+  - Cache bounded visible Markdown geometry with layout and composition invalidation.
+  - Add before/after benchmarks against QckPad 0.2, pixel comparison tests and
+    broader isolated UI regressions without adding application dependencies.
+
+- 2026-12-13 - 0.2.0:
+  - Add per-window recovery journals for open tabs and unsaved work, with
+    previous-checkpoint fallback and protection for externally changed originals.
+  - Keep unsaved tabs when closing a window; explicitly closing a tab retains
+    the normal save prompt. Add a Restore tabs on startup setting.
+  - Use a conditional native backend for long unwrapped lines, preserving
+    canonical source coordinates and avoiding full-document copies while typing.
+  - Add recovery fault tests and long-line editing and performance checks.
+
+- 2026-12-13 - 0.1.0:
+  - Start QckPad from RENotepad 0.12.1, retaining upstream attribution.
+  - Add background Markdown source coloring, per-tab source modes and literal
+    bold, italic, link and inline-code commands with undo and redo.
+  - Preserve native Unicode glyph rendering when applying source colors.
+  - Bound parser queues and painting work, and retain provisional colors before
+    the edited line without rebasing the full span list during typing.
+  - Disable automatic JSON rewriting by default and refuse source input that
+    the native editor cannot preserve without a lossy conversion.
+  - Separate product settings, taskbar, installer and update identities.
+  - Add Windows integration checks, cursor-free captures and same-runner
+    upstream comparisons. This is an initial fork, with documented limits.
+
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
 - 2026-12-10 — 0.12.1:

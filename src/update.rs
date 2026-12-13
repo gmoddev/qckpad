@@ -7,7 +7,7 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows_sys::Win32::Networking::WinHttp::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
-pub const REPO: &str = "nikkoxgonzales/RENotepad";
+pub const REPO: &str = crate::AppIdentity::Repository;
 /// Posted to the main window: wParam = 1 for a check the user asked for,
 /// lParam = Box<Outcome> to take back with `Box::from_raw`.
 pub const WM_UPDATE_RESULT: u32 = WM_APP + 1;
@@ -112,7 +112,7 @@ impl Drop for Handle {
 fn get(host: &str, path: &str) -> Result<String, String> {
     let fail = |what: &str| format!("{what} failed (error {}).", unsafe { windows_sys::Win32::Foundation::GetLastError() });
     unsafe {
-        let agent = wide(&format!("RENotepad/{}", current()));
+        let agent = wide(&format!("{}/{}", crate::AppIdentity::Name, current()));
         let session = Handle(WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, std::ptr::null(), std::ptr::null(), 0));
         if session.0.is_null() {
             return Err(fail("Starting WinHTTP"));
