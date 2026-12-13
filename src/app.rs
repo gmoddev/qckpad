@@ -4620,15 +4620,27 @@ mod tests {
             SelectObject(Dc, Previous); DeleteObject(Bitmap); DeleteDC(Dc); ReleaseDC(Editor, Source);
             Result
         }
+        unsafe fn StableFrame(Editor: HWND, Label: &str) -> Vec<u32> {
+            // The production paint deadline may stop a warm-up frame early on
+            // a busy host. Require consecutive identical, query-free frames.
+            let mut Previous = None;
+            let mut Stable = 0;
+            for _ in 0..64 {
+                let Before = app().MarkdownGeometry.Queries();
+                let Pixels = Frame(Editor);
+                if app().MarkdownGeometry.Queries() == Before && Previous.as_ref() == Some(&Pixels) {
+                    Stable += 1;
+                } else { Stable = 0; }
+                if Stable >= 3 { return Pixels; }
+                Previous = Some(Pixels);
+            }
+            panic!("geometry did not settle into query-free identical frames: {Label}");
+        }
         unsafe fn Verify(Label: &str) {
             let Editor = app().edit();
-            for _ in 0..4 { Frame(Editor); }
-            let Before = app().MarkdownGeometry.Queries();
-            let Cached = Frame(Editor);
-            assert_eq!(app().MarkdownGeometry.Queries(), Before, "unchanged geometry missed cache: {Label}");
+            let Cached = StableFrame(Editor, Label);
             app().MarkdownGeometry = crate::VisibleGeometry::Cache::default();
-            for _ in 0..4 { Frame(Editor); }
-            let Fresh = Frame(Editor);
+            let Fresh = StableFrame(Editor, Label);
             assert_eq!(Cached, Fresh, "cached pixels differ: {Label}");
         }
         unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32); }

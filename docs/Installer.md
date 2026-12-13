@@ -52,3 +52,7 @@ Settings. Those remain manual acceptance checks.
 
 The tag-triggered release workflow runs the installer checks before publishing
 the setup executable, portable ZIP and SHA256SUMS.txt.
+
+QckPad release tags use `v<version>+qckpad`, such as `v0.3.0+qckpad`, to preserve
+the original project's inherited tags. The version and asset names remain 0.3.0.
+The updater compares the numeric version and ignores SemVer build metadata.

@@ -165,6 +165,8 @@ mod tests {
     #[test]
     fn newer_versions() {
         assert!(is_newer("v0.3.1", "0.3.0"));
+        assert!(is_newer("v0.3.1+qckpad", "0.3.0"));
+        assert!(!is_newer("v0.3.0+qckpad", "0.3.0"));
         assert!(is_newer("1.0", "0.9.9"));
         assert!(is_newer("v0.10.0", "0.9.0"));
         assert!(!is_newer("v0.3.0", "0.3.0"));
@@ -201,7 +203,8 @@ mod tests {
         assert!(latest("nikkoxgonzales/this-repo-does-not-exist").is_err());
         // Our own releases: the tag must be a version the check can compare.
         let (tag, url) = latest(REPO).expect("fetch our latest release");
-        assert!(tag.starts_with('v') && tag[1..].split('.').all(|p| p.parse::<u64>().is_ok()), "{tag}");
+        let core = tag.split('+').next().unwrap();
+        assert!(core.starts_with('v') && core[1..].split('.').all(|p| p.parse::<u64>().is_ok()), "{tag}");
         assert_eq!(release_url(Some(url.clone())), url);
     }
 }

@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 $Root = (Resolve-Path (Split-Path $PSScriptRoot -Parent)).Path
 Set-Location $Root
 $Version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$Version") {
+if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -notin @("v$Version", "v$Version+qckpad")) {
     throw "Tag $env:GITHUB_REF_NAME does not match version $Version"
 }
 if ($Executable -and -not $SkipBuild) { throw '-Executable requires -SkipBuild' }

@@ -1,4 +1,4 @@
-# Push a tag that matches Cargo.toml's version (git tag v0.3.0 && git push --tags)
+# QckPad tags use v<version>+qckpad to preserve inherited upstream version tags.
 # and this builds the installer and the portable zip and publishes the release.
 name: Release
 
@@ -34,7 +34,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $v = $env:GITHUB_REF_NAME.TrimStart('v')
+          $v = $env:GITHUB_REF_NAME -replace '^v', '' -replace '\+qckpad$', ''
           # This version's CHANGELOG section ("- <date> — <version>:" and its
           # indented lines) goes on top of the release page.
           $log = Get-Content CHANGELOG.md -Encoding utf8
