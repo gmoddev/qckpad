@@ -11,7 +11,10 @@
 #define AppExe "QckPad.exe"
 #define AppPublisher "qck"
 #define AppURL "https://github.com/gmoddev/qckpad"
-#define ExePath AddBackslash(SourcePath) + "..\target\release\" + AppExe
+#ifndef ExePath
+  #define ExePath AddBackslash(SourcePath) + "..\target\release\" + AppExe
+#endif
+#define AppSha256 GetSHA256OfFile(ExePath)
 #ifndef AppVersion
   #define AppVersion GetStringFileInfo(ExePath, "ProductVersion")
 #endif
@@ -32,7 +35,7 @@ AppSupportURL={#AppURL}/issues
 AppUpdatesURL={#AppURL}/releases
 AppCopyright=© 2026 Nikko Gonzales and QckPad contributors. MIT licensed.
 VersionInfoVersion={#AppVersion}
-DefaultDirName={autopf}\qck\{#AppName}
+DefaultDirName={code:DefaultInstallDirectory}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
@@ -46,6 +49,8 @@ UninstallDisplayName={#AppName}
 WizardStyle=modern dynamic
 ChangesAssociations=yes
 CloseApplications=yes
+CloseApplicationsFilter=QckPad.exe
+RestartApplications=no
 Compression=lzma2/max
 SolidCompression=yes
 OutputDir=..\dist
@@ -53,7 +58,7 @@ OutputBaseFilename={#AppName}-{#AppVersion}-setup
 
 [Tasks]
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: importpins; Description: "Bring over the files pinned to Notepad's taskbar jump list"; GroupDescription: "Notepad:"; Check: NotepadPinsNotImported
+Name: importpins; Description: "Bring over the files pinned to Notepad's taskbar jump list"; GroupDescription: "Notepad:"; Flags: unchecked; Check: NotepadPinsNotImported
 Name: editwith; Description: "Add ""Edit with QckPad"" to the right-click menu of every file"; GroupDescription: "Shell:"; Flags: unchecked
 
 [Files]
@@ -123,16 +128,36 @@ Root: HKCU; Subkey: "Software\qck\QckPad"; ValueType: dword; ValueName: "fNotepa
 [Run]
 ; Notepad's pins go to the user who ran Setup, also when it's elevated for all users.
 Filename: "{app}\{#AppExe}"; Parameters: "/ImportNotepadPins"; StatusMsg: "Bringing over Notepad's pinned files..."; Flags: runhidden waituntilterminated runasoriginaluser; Tasks: importpins
-Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
-Filename: "{code:DefaultAppsUri}"; Description: "Choose {#AppName} as the default app for text files (opens Settings)"; Flags: shellexec nowait postinstall skipifsilent unchecked
+Filename: "{code:DefaultAppsUri}"; Description: "Use {#AppName} instead of Notepad (choose defaults in Windows Settings)"; Flags: shellexec nowait postinstall skipifsilent runasoriginaluser
+Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent unchecked runasoriginaluser
 
 [Code]
 function NotepadPinsNotImported: Boolean;
 begin
-  Result := not RegValueExists(HKCU, 'Software\qck\QckPad', 'fNotepadPinsImported');
+  // An elevated installer must not write preferences to a different admin's profile.
+  Result := (not IsAdminInstallMode) and
+    (not RegValueExists(HKCU, 'Software\qck\QckPad', 'fNotepadPinsImported'));
 end;
 
-// Windows 11 opens RENotepad's own page; Windows 10 opens the Default apps list.
+function DefaultInstallDirectory(Param: String): String;
+begin
+  if IsAdminInstallMode then
+    Result := ExpandConstant('{autopf}\qck\{#AppName}')
+  else
+    Result := ExpandConstant('{localappdata}\qck\{#AppName}');
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+  begin
+    if CompareText(GetSHA256OfFile(ExpandConstant('{app}\{#AppExe}')), '{#AppSha256}') <> 0 then
+      RaiseException('The installed QckPad file could not be verified. Run Setup again.');
+    Log('[QckPad:Setup] Installed executable verified.');
+  end;
+end;
+
+// Windows 11 opens QckPad's own page; Windows 10 opens the Default apps list.
 function DefaultAppsUri(Param: String): String;
 begin
   if IsAdminInstallMode then

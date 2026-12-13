@@ -1,6 +1,9 @@
 # Changelog
 
 - 2026-12-13 - 0.3.0:
+  - Add a verified installer for current-user and all-users installation, with
+    shortcuts, file-type registration, data-preserving uninstall and a Windows
+    Default apps handoff for replacing Notepad as the chosen editor.
   - Initialize replacement editors once while retaining exact text checks.
   - Cache CRLF source-coordinate indexes and invalidate them across native edits.
   - Coalesce status and decoration updates while capturing text and undo immediately.
