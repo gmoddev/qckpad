@@ -17,6 +17,14 @@ Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class Px {
+  [StructLayout(LayoutKind.Sequential)]
+  struct GuiThreadInfo {
+    public uint Size, Flags;
+    public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+    public int Left, Top, Right, Bottom;
+  }
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint process);
+  [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
   [DllImport("user32.dll")] public static extern int GetScrollPos(IntPtr h, int bar);
   [DllImport("user32.dll")] public static extern bool InvalidateRect(IntPtr h, IntPtr r, bool erase);
   [DllImport("user32.dll")] public static extern bool UpdateWindow(IntPtr h);
@@ -42,6 +50,15 @@ public static class Px {
     IntPtr bmp = CreateDIBSection(mdc, bmi, 0, out bits, IntPtr.Zero, 0); SelectObject(mdc, bmp);
     BitBlt(mdc, 0, 0, w, h, wdc, 0, 0, 0x00CC0020); GdiFlush();
     int[] px = new int[w * h]; Marshal.Copy(bits, px, 0, px.Length);
+    // The native caret blinks independently of painting. Exclude only its actual
+    // rectangle so comparisons still require every rendered glyph pixel to match.
+    uint Process; uint Thread = GetWindowThreadProcessId(e, out Process);
+    var Info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf(typeof(GuiThreadInfo)) };
+    if (GetGUIThreadInfo(Thread, ref Info) && Info.Caret == e) {
+      int Right = Math.Min(w, Math.Max(Info.Right, Info.Left + 1));
+      for (int Y = Math.Max(0, Info.Top); Y < Math.Min(h, Info.Bottom); Y++)
+        for (int X = Math.Max(0, Info.Left); X < Right; X++) px[Y * w + X] = 0;
+    }
     DeleteDC(mdc); DeleteObject(bmp); ReleaseDC(e, wdc);
     return px;
   }

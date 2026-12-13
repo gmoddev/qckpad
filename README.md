@@ -13,6 +13,16 @@ A compact native Windows text editor with tabs, Markdown source colors and a ren
 
 The interface stays compact with native tabs, menus, dark/light themes, an optional folder pane and a status bar. JSON files open without automatic formatting by default.
 
+## Install
+
+Download the installer or portable ZIP from [Releases](https://github.com/gmoddev/qckpad/releases/latest).
+
+Setup offers **Just for me** at `%LOCALAPPDATA%\qck\QckPad` or **All users** at `%ProgramFiles%\qck\QckPad`. It copies and verifies the executable, adds a Start menu shortcut and an installed-app entry, and registers text and Markdown files under Open with. All-users installation needs administrator approval; opening QckPad afterward uses the initiating user's account.
+
+On the final page, **Use QckPad instead of Notepad** opens QckPad's Windows Default apps settings. Choose the file types there. Windows requires this confirmation; Setup does not silently change protected defaults or remove Microsoft Notepad. Uninstalling QckPad preserves settings and recovered work.
+
+For the portable build, extract the ZIP and run `QckPad.exe`. It does not register file types. See [installer notes](docs/Installer.md) for validation and scope details.
+
 ## Performance approach
 
 One worker parses Markdown after a short editing pause. Only the latest pending snapshot is retained; outdated results are discarded by document and revision. Painting uses cached visible spans, with a time and native-call budget. No browser engine or additional parser dependency was added.
@@ -54,7 +64,7 @@ pwsh tests/ui/recovery.ps1 -Exe ./target/release/QckPad.exe
 pwsh tests/ui/long-lines.ps1 -Exe ./target/release/QckPad.exe
 ```
 
-Tests isolate registry settings. Run performance comparisons on a spare Windows runner. No stable release has been published for this fork yet; startup update checks default to off. Manual checks use this repository's releases.
+Tests isolate registry settings. Run performance comparisons on a spare Windows runner. Startup update checks default to off. Manual checks use this repository's releases.
 
 ## Attribution
 
