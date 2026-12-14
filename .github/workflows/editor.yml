@@ -57,7 +57,21 @@ jobs:
         run: cargo test --locked -j 2 -- --test-threads=1
       - name: Clippy
         shell: pwsh
-        run: cargo clippy --release --locked --all-targets -j 2 -- -D warnings
+        run: cargo clippy --release --locked --all-targets --all-features -j 2 -- -D warnings
+      - name: Native source, cursor, undo and synthetic composition gates
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force reports | Out-Null
+          python tests/checks/Isolated.py --cwd . --log reports/native-prototype-gates.log --timeout 180 -- cargo test --locked -j 2 --features live-preview-prototype LiveRichEdit::Tests -- --ignored --nocapture --test-threads=1
+          if ($LASTEXITCODE) { Get-Content reports/native-prototype-gates.log -Tail 70; exit $LASTEXITCODE }
+      - name: Opt-in native prototype smoke test
+        shell: pwsh
+        run: |
+          cargo build --release --locked -j 2 --features live-preview-prototype
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item target/release/QckPad.exe reports/QckPad-LivePrototype.exe
+          python tests/checks/Isolated.py --cwd . --log reports/live-prototype-ui.log --timeout 120 -- pwsh -NoProfile -File tests/ui/live-prototype.ps1
+          if ($LASTEXITCODE) { Get-Content reports/live-prototype-ui.log -Tail 70; exit $LASTEXITCODE }
       - name: Build editor
         shell: pwsh
         run: cargo build --release --locked -j 2
@@ -72,6 +86,11 @@ jobs:
         run: |
           cargo test --release --locked -j 2 app::tests::LongLineProfile -- --ignored --nocapture --test-threads=1 | Tee-Object reports/long-line-profile.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Native live formatting timing report
+        shell: pwsh
+        run: |
+          python tests/checks/Isolated.py --cwd . --log reports/live-format-performance.log --timeout 180 -- cargo test --release --locked -j 2 LiveRichEdit::Bench -- --ignored --nocapture --test-threads=1
+          if ($LASTEXITCODE) { Get-Content reports/live-format-performance.log -Tail 40; exit $LASTEXITCODE }
       - name: Editing regression tests
         shell: pwsh
         run: |
@@ -81,6 +100,17 @@ jobs:
       - name: Markdown integration tests
         shell: pwsh
         run: ./tests/ui/markdown.ps1 -Exe ./target/release/QckPad.exe
+      - name: Live preview and recovery integration tests
+        shell: pwsh
+        run: |
+          python tests/checks/Isolated.py --cwd . --log reports/live-preview-ui.log --timeout 180 -- pwsh -NoProfile -File tests/ui/live-preview.ps1
+          if ($LASTEXITCODE) { Get-Content reports/live-preview-ui.log -Tail 50; exit $LASTEXITCODE }
+      - name: Live clipboard and large paste acceptance
+        # Clipboard changes are restricted by the script to this disposable VM.
+        shell: pwsh
+        run: |
+          python tests/checks/Isolated.py --cwd . --log reports/live-clipboard.log --timeout 180 -- pwsh -NoProfile -File tests/ui/live-clipboard.ps1
+          if ($LASTEXITCODE) { Get-Content reports/live-clipboard.log -Tail 40; exit $LASTEXITCODE }
       - name: Session recovery integration tests
         shell: pwsh
         run: ./tests/ui/recovery.ps1 -Exe ./target/release/QckPad.exe
@@ -97,6 +127,11 @@ jobs:
       - name: Compare application performance
         shell: pwsh
         run: ./tests/perf/Markdown.ps1 -Baseline ./target/baseline/release/QckPad.exe -Candidate ./target/release/QckPad.exe
+      - name: Compare Source and Live input latency
+        shell: pwsh
+        run: |
+          python tests/checks/Isolated.py --cwd . --log reports/live-input-performance.log --timeout 180 -- pwsh -NoProfile -File tests/perf/Live.ps1
+          if ($LASTEXITCODE) { Get-Content reports/live-input-performance.log -Tail 40; exit $LASTEXITCODE }
       - name: Package portable build
         shell: pwsh
         run: |

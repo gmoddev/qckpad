@@ -47,12 +47,18 @@ windows = { version = "0.62", features = [
     "Win32_System_Com",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
+    "Win32_UI_Controls_RichEdit",
+    "Win32_UI_TextServices",
+    "Win32_UI_Input_KeyboardAndMouse",
 ] }
 # Already pulled in by `windows`; named here because the #[interface] macro
 # (jumplist.rs, the shell's undocumented jump list object) refers to it.
 windows-core = "0.62"
 # The Markdown preview (markdown.rs). No default features: no HTML writer, no SIMD.
 pulldown-cmark = { version = "0.13.6", default-features = false }
+
+[features]
+live-preview-prototype = []
 
 [build-dependencies]
 # Compiles the generated .rc (icon + version info) with the Windows SDK's rc.exe.

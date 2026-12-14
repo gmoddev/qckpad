@@ -24,6 +24,9 @@ pub struct Colors {
     pub text: u32,
     pub muted: u32,
     pub link: u32,
+    pub heading: u32,
+    pub emphasis: u32,
+    pub code: u32,
     /// Behind inline code.
     pub code_bg: u32,
     /// Behind code blocks and every second table row.
@@ -75,6 +78,9 @@ const MARK: u8 = 8;
 const ALERT_BAR: u8 = 9;
 const ALERT_TITLE: u8 = 14;
 const SYNTAX: u8 = 19;
+const HEADING: u8 = 28;
+const EMPHASIS: u8 = 29;
+const CODE_TEXT: u8 = 30;
 
 // Font sizes in half-points, distances in twips (a CSS pixel is 15 twips at 96 DPI).
 const PX: i32 = 15;
@@ -509,7 +515,7 @@ impl<'a> Writer<'a> {
         self.flush();
         // In a heading, code has the heading's size (font-size: inherit).
         let size = self.heading.map_or(CODE, |h| h.0);
-        self.out.push_str(&format!("{{\\f1\\fs{size}\\highlight{CODE_BG} "));
+        self.out.push_str(&format!("{{\\f1\\fs{size}\\cf{CODE_TEXT}\\highlight{CODE_BG} "));
         if let Some(c) = &mut self.cell {
             c.chars += t.chars().count();
         }
@@ -671,7 +677,7 @@ impl<'a> Writer<'a> {
         } else {
             self.block(GAP + 120);
         }
-        let color = if level >= 6 { MUTED } else { self.color() };
+        let color = HEADING;
         self.pending = Some(self.props(size, color, size as i32 * 25 / 2, "", "\\b"));
         self.heading = Some((size, pad));
     }
@@ -752,7 +758,7 @@ impl<'a> Writer<'a> {
                 }
             }
         }
-        self.pending = Some(self.props(CODE, TEXT, 0, "", &format!("\\f1\\highlight{PRE_BG}")));
+        self.pending = Some(self.props(CODE, CODE_TEXT, 0, "", &format!("\\f1\\highlight{PRE_BG}")));
         self.flush();
         let blank = format!("{}\\u160?", " ".repeat(cols - 1));
         self.out.push_str(&blank);
@@ -1342,9 +1348,9 @@ impl<'a> Writer<'a> {
                 }
             }
             Tag::TableCell => self.cell_start(false, Alignment::None),
-            Tag::Emphasis => self.group("{\\i "),
-            Tag::Strong => self.group("{\\b "),
-            Tag::Strikethrough => self.group("{\\strike "),
+            Tag::Emphasis => self.group(&format!("{{\\cf{EMPHASIS}\\i ")),
+            Tag::Strong => self.group(&format!("{{\\cf{EMPHASIS}\\b ")),
+            Tag::Strikethrough => self.group(&format!("{{\\cf{EMPHASIS}\\strike ")),
             Tag::Link { dest_url, .. } => {
                 if self.image.is_none() {
                     self.flush();
@@ -1661,6 +1667,7 @@ pub fn to_rtf(md: &str, c: &Colors, opts: &Options) -> String {
     for v in c.syntax {
         table.push_str(&rgb(v));
     }
+    for v in [c.heading, c.emphasis, c.code] { table.push_str(&rgb(v)); }
     w.out.push_str("{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0\\fswiss Segoe UI;}{\\f1\\fmodern Consolas;}}");
     w.out.push_str(&format!("{{\\colortbl{table}}}\n"));
     let (meta, body) = front_matter(md);
@@ -1772,6 +1779,9 @@ pub(crate) mod tests {
         text: 0xFCF6F0,
         muted: 0xA19891,
         link: 0xF89344,
+        heading: 20,
+        emphasis: 21,
+        code: 22,
         code_bg: 0x2A231F,
         pre_bg: 0x231B15,
         border: 0x4D443D,
@@ -1844,8 +1854,8 @@ pub(crate) mod tests {
     fn h1_and_h2_are_underlined_rows_and_h3_is_not() {
         let r = rtf("# One\n\n### Three");
         assert!(r.contains("\\clbrdrb\\brdrs\\brdrw15\\brdrcf7\\cellx9000"), "{r}");
-        assert!(r.contains("\\fs48\\cf1\\b One"), "{r}");
-        assert!(r.contains("\\fs30\\cf1\\b Three\\par"), "{r}");
+        assert!(r.contains("\\fs48\\cf28\\b One"), "{r}");
+        assert!(r.contains("\\fs30\\cf28\\b Three\\par"), "{r}");
         assert_eq!(r.matches("\\row").count(), 1);
     }
 
@@ -1857,8 +1867,8 @@ pub(crate) mod tests {
 
     #[test]
     fn inline_styles_nest_as_groups() {
-        assert!(rtf("**bold *both***").contains("{\\b bold {\\i both}}"));
-        assert!(rtf("~gone~").contains("{\\strike gone}"), "one tilde, as on GitHub");
+        assert!(rtf("**bold *both***").contains("{\\cf29\\b bold {\\cf29\\i both}}"));
+        assert!(rtf("~gone~").contains("{\\cf29\\strike gone}"), "one tilde, as on GitHub");
     }
 
     #[test]
@@ -2010,7 +2020,7 @@ Shown text
     #[test]
     fn code_blocks_are_highlighted_boxes_with_syntax_colors() {
         let r = rtf("```rust\nfn main() {\n    x\n}\n```");
-        assert!(r.contains("\\plain\\f0\\fs20\\cf1\\f1\\highlight5 "), "{r}");
+        assert!(r.contains("\\plain\\f0\\fs20\\cf30\\f1\\highlight5 "), "{r}");
         // 9000 twips at 110 a column: 80 columns, each line padded to them.
         let first = format!("\\line   {{\\cf20 fn}} {{\\cf23 main}}() \\{{{}\\u160?", " ".repeat(80 - 14));
         assert!(r.contains(&first), "{r}");

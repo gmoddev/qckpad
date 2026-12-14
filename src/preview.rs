@@ -4,7 +4,7 @@
 //! few messages and structs it needs are declared here.
 
 use crate::markdown::{self, Colors};
-use crate::{dialogs, theme, wide};
+use crate::{dialogs, wide};
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
@@ -73,73 +73,11 @@ pub fn create(parent: HWND, id: usize) -> HWND {
     }
 }
 
-/// GitHub's Markdown colors (github-markdown-css), for the app's theme:
-/// (background, colors). Translucent GitHub colors are blended over the background.
+/// Reading and Source use the same document appearance snapshot.
+#[allow(non_snake_case)]
 fn colors() -> (u32, Colors) {
-    let rgb = theme::rgb;
-    if theme::is_dark() {
-        let bg = rgb(0x0d, 0x11, 0x17);
-        let c = Colors {
-            text: rgb(0xf0, 0xf6, 0xfc),
-            muted: rgb(0x91, 0x98, 0xa1),
-            link: rgb(0x44, 0x93, 0xf8),
-            code_bg: theme::mix(bg, rgb(0x65, 0x6c, 0x76), 0.2),
-            pre_bg: rgb(0x15, 0x1b, 0x23),
-            border: rgb(0x3d, 0x44, 0x4d),
-            border_muted: theme::mix(bg, rgb(0x3d, 0x44, 0x4d), 0.7),
-            mark: theme::mix(bg, rgb(0xbb, 0x80, 0x09), 0.15),
-            alerts: [
-                (rgb(0x1f, 0x6f, 0xeb), rgb(0x44, 0x93, 0xf8)),
-                (rgb(0x23, 0x86, 0x36), rgb(0x3f, 0xb9, 0x50)),
-                (rgb(0x89, 0x57, 0xe5), rgb(0xab, 0x7d, 0xf8)),
-                (rgb(0x9e, 0x6a, 0x03), rgb(0xd2, 0x99, 0x22)),
-                (rgb(0xda, 0x36, 0x33), rgb(0xf8, 0x51, 0x49)),
-            ],
-            syntax: [
-                rgb(0x91, 0x98, 0xa1),
-                rgb(0xff, 0x7b, 0x72),
-                rgb(0xa5, 0xd6, 0xff),
-                rgb(0x79, 0xc0, 0xff),
-                rgb(0xd2, 0xa8, 0xff),
-                rgb(0xff, 0xa6, 0x57),
-                rgb(0x7e, 0xe7, 0x87),
-                rgb(0xaf, 0xf5, 0xb4),
-                rgb(0xff, 0xdc, 0xd7),
-            ],
-        };
-        (bg, c)
-    } else {
-        let bg = rgb(0xff, 0xff, 0xff);
-        let c = Colors {
-            text: rgb(0x1f, 0x23, 0x28),
-            muted: rgb(0x59, 0x63, 0x6e),
-            link: rgb(0x09, 0x69, 0xda),
-            code_bg: theme::mix(bg, rgb(0x81, 0x8b, 0x98), 0.2),
-            pre_bg: rgb(0xf6, 0xf8, 0xfa),
-            border: rgb(0xd1, 0xd9, 0xe0),
-            border_muted: theme::mix(bg, rgb(0xd1, 0xd9, 0xe0), 0.7),
-            mark: rgb(0xff, 0xf8, 0xc5),
-            alerts: [
-                (rgb(0x09, 0x69, 0xda), rgb(0x09, 0x69, 0xda)),
-                (rgb(0x1a, 0x7f, 0x37), rgb(0x1a, 0x7f, 0x37)),
-                (rgb(0x82, 0x50, 0xdf), rgb(0x82, 0x50, 0xdf)),
-                (rgb(0x9a, 0x67, 0x00), rgb(0x9a, 0x67, 0x00)),
-                (rgb(0xd1, 0x24, 0x2f), rgb(0xd1, 0x24, 0x2f)),
-            ],
-            syntax: [
-                rgb(0x59, 0x63, 0x6e),
-                rgb(0xcf, 0x22, 0x2e),
-                rgb(0x0a, 0x30, 0x69),
-                rgb(0x05, 0x50, 0xae),
-                rgb(0x66, 0x39, 0xba),
-                rgb(0x95, 0x38, 0x00),
-                rgb(0x11, 0x63, 0x29),
-                rgb(0x11, 0x63, 0x29),
-                rgb(0x82, 0x07, 0x1e),
-            ],
-        };
-        (bg, c)
-    }
+    let Appearance = crate::DocumentAppearance::DocumentAppearance::Current();
+    (Appearance.Background, Appearance.Reading())
 }
 
 /// The width in twips that the text has at the control's size, DPI and zoom.
@@ -314,6 +252,40 @@ mod tests {
     /// sometimes crash. The app makes them on its UI thread only. Each test
     /// that makes one holds this lock.
     static RICHEDIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    #[allow(non_snake_case)]
+    fn NativeReadingColorsMatchSourceRoles() {
+        use windows::core::{Interface, IUnknown};
+        use windows::Win32::UI::Controls::RichEdit::ITextDocument;
+        let _Guard = RICHEDIT.lock().unwrap_or_else(|Error| Error.into_inner());
+        unsafe {
+            let Parent = CreateWindowExW(0, wide("STATIC").as_ptr(), std::ptr::null(), WS_POPUP, 0, 0, 600, 400,
+                std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            let Window = create(Parent, 1); SetWindowPos(Window, std::ptr::null_mut(), 0, 0, 600, 400, SWP_NOZORDER | SWP_NOACTIVATE);
+            // One immutable frame snapshot; other UI tests may change the process theme.
+            let Appearance = crate::DocumentAppearance::DocumentAppearance::Current();
+            let NoPicture = |_: &str| None;
+            let Options = markdown::Options { width: 9000, toggled_details: &[], picture: &NoPicture, code_char: 110.0 };
+            load_rtf(Window, markdown::to_rtf("### Heading\n\nbody **strong** *emphasis* `literal` [link](https://example.com)", &Appearance.Reading(), &Options));
+            {
+                let mut Pointer: *mut core::ffi::c_void = std::ptr::null_mut();
+                SendMessageW(Window, WM_USER + 60, 0, &mut Pointer as *mut _ as isize);
+                assert!(!Pointer.is_null());
+                let Unknown = IUnknown::from_raw(Pointer);
+                let Document: ITextDocument = Unknown.cast().unwrap();
+                let Story = Document.Range(0, 1 << 20).unwrap().GetText().unwrap();
+                let Units: &[u16] = &Story;
+                for (Word, Role) in [("Heading", 1), ("body", 0), ("strong", 7), ("emphasis", 7), ("literal", 2), ("link", 6)] {
+                    let Target: Vec<u16> = Word.encode_utf16().collect();
+                    let At = Units.windows(Target.len()).position(|Units| Units == Target).unwrap();
+                    let Color = Document.Range(At as i32, At as i32 + 1).unwrap().GetFont().unwrap().GetForeColor().unwrap() as u32;
+                    assert_eq!(Color, Appearance.Roles[Role], "native rendered color for {Word}");
+                }
+            }
+            DestroyWindow(Parent);
+        }
+    }
 
     fn render_md(h: HWND, md: &str) {
         render(h, md, None, &[]);
