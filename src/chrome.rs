@@ -49,7 +49,7 @@ const GLYPH_CLOSE_PANE: u16 = 0xE89F;
 /// The folder pane button at the left end of the menu bar.
 const PANE_W: i32 = 36;
 /// The Markdown preview button: its labels, and its gaps at 96 DPI.
-const PREVIEW_LABELS: [&str; 2] = ["Preview", "Edit"];
+const PREVIEW_LABELS: [&str; 2] = ["Live preview", "Source"];
 const PREVIEW_PAD: i32 = 10;
 const PREVIEW_GAP: i32 = 8;
 

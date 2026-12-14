@@ -7,6 +7,12 @@
 
 mod app;
 #[allow(non_snake_case)]
+mod DocumentAppearance;
+#[allow(non_snake_case)]
+mod LiveRichEdit;
+#[allow(non_snake_case)]
+mod LiveMarkdown;
+#[allow(non_snake_case)]
 mod AppIdentity;
 #[allow(non_snake_case)]
 mod MarkdownSource;
@@ -66,7 +72,13 @@ pub fn muldiv(a: i32, b: i32, c: i32) -> i32 {
 }
 
 
+#[allow(non_snake_case)]
 fn main() {
+    #[cfg(feature = "live-preview-prototype")]
+    if std::env::args_os().any(|Argument| Argument == "--live-preview-prototype") {
+        LiveRichEdit::Run();
+        return;
+    }
     unsafe {
         CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
         let cmdline = {

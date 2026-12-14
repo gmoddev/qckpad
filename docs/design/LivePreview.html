@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QckPad editable preview design</title>
+<style>
+:root { color-scheme:dark; --Outside:#111; --Background:#272727; --Body:#e6e6e6; --Chrome:#1f1f1f; --Strip:#0c0c0c; --Border:#3a3a3a; --Muted:#9198a1; --Heading:#7ee787; --Emphasis:#ffa657; --Code:#a5d6ff; --Link:#d2a8ff; --Marker:#79c0ff; --Hover:#343434; --Accent:#75b6ff; --CodeBackground:#303030; --Face:Consolas,'Cascadia Mono',monospace; }
+body.Light { color-scheme:light; --Outside:#e6e6e6; --Background:#fff; --Body:#000; --Chrome:#f9f9f9; --Strip:#eee; --Border:#d2d2d2; --Muted:#59636e; --Heading:#116329; --Emphasis:#953800; --Code:#0a3069; --Link:#6639ba; --Marker:#0550ae; --Hover:#e8e8e8; --Accent:#2663ab; --CodeBackground:#f3f3f3; }
+* { box-sizing:border-box; }
+body { margin:0; padding:28px; background:var(--Outside); color:var(--Body); font:14px 'Segoe UI',sans-serif; }
+.DesignBar { max-width:1000px; margin:0 auto 16px; display:flex; align-items:center; gap:8px; }
+.DesignBar strong { font-weight:600; margin-right:auto; }
+button,select { font:inherit; color:var(--Body); border:1px solid var(--Border); background:var(--Chrome); min-height:32px; padding:4px 12px; border-radius:4px; cursor:pointer; }
+button:hover,select:hover { background:var(--Hover); }
+button:focus-visible,select:focus-visible { outline:2px solid var(--Accent); outline-offset:2px; }
+.Window { max-width:1000px; margin:auto; border:1px solid var(--Border); border-radius:9px; overflow:hidden; box-shadow:0 15px 50px #0003; }
+.TitleBar { background:var(--Strip); height:42px; display:flex; gap:12px; align-items:center; padding:0 14px; }
+.AppIcon { width:15px; height:18px; border-radius:2px; background:#71b7eb; color:#143d59; font:bold 12px monospace; text-align:center; }
+.Tab { background:var(--Chrome); align-self:end; height:34px; border-radius:7px 7px 0 0; padding:9px 18px; min-width:200px; font-size:12px; }
+.AppName { color:var(--Muted); font-size:12px; margin-left:auto; }
+.WindowButtons { color:var(--Muted); letter-spacing:16px; font-size:13px; margin-left:10px; }
+.MenuBar { display:flex; align-items:center; min-height:45px; gap:4px; padding:6px 12px; background:var(--Chrome); border-bottom:1px solid var(--Border); }
+.MenuLabel { padding:6px 8px; }
+.Views { margin-left:auto; display:flex; gap:2px; }
+.Views button { border-color:transparent; background:transparent; padding:4px 11px; }
+.Views button[aria-pressed=true] { color:var(--Accent); border-color:var(--Border); background:var(--Background); }
+.Editor { min-height:570px; max-height:70vh; overflow:auto; background:var(--Background); padding:16px; font:14.667px/1.65 var(--Face); }
+.Block { min-height:24px; margin:0 0 16px; white-space:pre-wrap; overflow-wrap:anywhere; position:relative; }
+.Editable:hover { outline:1px solid var(--Border); outline-offset:4px; border-radius:2px; cursor:text; }
+.Heading { color:var(--Heading); font-weight:700; line-height:1.45; }
+.H1 { font-size:1.4em; } .H2 { font-size:1.25em; } .H3 { font-size:1.1em; }
+.Emphasis { color:var(--Emphasis); } .Code { color:var(--Code); background:var(--CodeBackground); border-radius:3px; padding:1px 3px; }
+.Link { color:var(--Link); text-decoration:underline; text-underline-offset:3px; }
+.Marker { color:var(--Marker); } .Muted { color:var(--Muted); }
+.Quote { color:var(--Muted); padding-left:12px; border-left:2px solid var(--Border); }
+.Active { outline:1px solid var(--Accent); outline-offset:5px; border-radius:2px; }
+.BlockInput { display:block; width:100%; resize:none; overflow:hidden; margin:0; padding:0; border:0; outline:0; background:transparent; color:inherit; font:inherit; line-height:inherit; min-height:24px; }
+.Status { display:flex; gap:18px; background:var(--Chrome); padding:8px 16px; min-height:34px; font-size:12px; color:var(--Body); border-top:1px solid var(--Border); }
+.Status .Right { margin-left:auto; }
+.SourceLayer { position:relative; min-height:530px; }
+.SourcePaint,.SourceInput { padding:0; margin:0; width:100%; min-height:530px; font:inherit; line-height:inherit; tab-size:4; white-space:pre-wrap; overflow-wrap:anywhere; }
+.SourcePaint { pointer-events:none; }
+.SourcePaint .Heading { font-weight:normal; }
+.SourcePaint .Code { padding:0; background:transparent; }
+.SourceInput { position:absolute; inset:0; height:100%; resize:none; border:0; outline:0; background:transparent; color:transparent; caret-color:var(--Body); overflow:hidden; }
+.Footnote { max-width:1000px; margin:14px auto 0; color:var(--Muted); line-height:1.6; font-size:12px; }
+.Footnote a { color:var(--Accent); }
+@media(max-width:650px) { body {padding:12px;} .WindowButtons,.AppName {display:none;} .MenuBar {flex-wrap:wrap;} .Views {margin-left:0;} .Editor {min-height:500px;} .DesignBar {flex-wrap:wrap;} }
+</style>
+<div class="DesignBar">
+  <strong>Editable preview design</strong>
+  <label for="Font">Font</label>
+  <select id="Font"><option value="Consolas">Consolas</option><option value="Segoe UI">Segoe UI</option></select>
+  <button id="Theme" type="button">Light theme</button>
+  <button id="Reset" type="button">Reset example</button>
+</div>
+<main class="Window" aria-label="QckPad design prototype">
+  <div class="TitleBar"><span class="AppIcon" aria-hidden="true">≡</span><div class="Tab">project-notes.md <span id="Dirty" aria-label="unsaved changes"></span></div><span class="AppName">QckPad</span><span class="WindowButtons" aria-hidden="true">─ □ ×</span></div>
+  <div class="MenuBar"><span class="MenuLabel">File</span><span class="MenuLabel">Edit</span><span class="MenuLabel">View</span>
+    <div class="Views" role="group" aria-label="Document view">
+      <button type="button" data-view="Source" aria-pressed="false">Source</button>
+      <button type="button" data-view="Live" aria-pressed="true">Live preview</button>
+      <button type="button" data-view="Reading" aria-pressed="false">Reading</button>
+    </div>
+  </div>
+  <section id="Editor" class="Editor" aria-label="Document"></section>
+  <footer class="Status"><span id="Position">Ln 1, Col 1</span><span id="Mode">Live preview</span><span id="Hint" class="Muted">Click text to edit</span><span class="Right">100%</span><span>UTF-8</span></footer>
+</main>
+<p class="Footnote">Click a paragraph or heading to edit it in place. Switch views to see the same Markdown. The font and colors stay consistent.</p>
+<p class="Footnote">This standalone browser mockup edits one block at a time and keeps changes only in this page. It demonstrates the interaction, not QckPad's native caret mapping, shared undo, IME support or full Markdown renderer. <a href="../EditablePreviewDesign.md">Read the native implementation design</a>.</p>
+<script>
+'use strict';
+const Tick=String.fromCharCode(96);
+const Initial=['# Project notes','Keep one **editable document** in every view.','## A calmer preview','Click this paragraph to edit **right here**, with the same colors and font as Source.','- [ ] Finish the preview design\n- [x] Keep Markdown as the source',Tick+'code'+Tick+" uses the editor's code color.",'[Review the changes](https://example.com)','> Edits belong to the same document and undo history.'].join('\n\n');
+let Source=Initial, Mode='Live', Active=-1, Pending=null;
+const Editor=document.getElementById('Editor');
+function Escape(Text) { return Text.replace(/[&<>"']/g,Character=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[Character])); }
+function Inline(Text) {
+  return Escape(Text).replace(/\x60([^\x60]+)\x60/g,'<span class="Code">$1</span>')
+    .replace(/\*\*([^*]+)\*\*/g,'<strong class="Emphasis">$1</strong>')
+    .replace(/\*([^*]+)\*/g,'<em class="Emphasis">$1</em>')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g,'<span class="Link">$1</span>');
+}
+function Blocks(Text) {
+  const Result=[]; let Start=0;
+  for(const Match of Text.matchAll(/\n{2,}/g)) {
+    Result.push({Start,End:Match.index,Text:Text.slice(Start,Match.index)}); Start=Match.index+Match[0].length;
+  }
+  Result.push({Start,End:Text.length,Text:Text.slice(Start)}); return Result;
+}
+function Style(Text) { const Match=/^(#{1,6})\s/.exec(Text); return Match?'Heading H'+Math.min(Match[1].length,3):Text.startsWith('> ')?'Quote':''; }
+function Formatted(Text) {
+  if(/^#{1,6}\s/.test(Text)) return Inline(Text.replace(/^#{1,6}\s+/,''));
+  if(Text.startsWith('> ')) return Inline(Text.replace(/^>\s?/gm,''));
+  return Text.split('\n').map(Line=>{
+    const Match=/^- \[([ xX])\] (.*)/.exec(Line);
+    if(Match) return '<span class="Marker">'+(Match[1]===' '?'☐':'☑')+'</span> '+Inline(Match[2]);
+    return Inline(Line).replace(/^- /,'<span class="Marker">•</span> ');
+  }).join('\n');
+}
+function Highlight(Text) {
+  return Text.split('\n').map(Line=>{
+    if(/^#{1,6}\s/.test(Line)) return '<span class="Heading">'+Escape(Line)+'</span>';
+    if(Line.startsWith('>')) return '<span class="Muted">'+Escape(Line)+'</span>';
+    return Escape(Line).replace(/\x60[^\x60]*\x60/g,'<span class="Code">$&</span>')
+      .replace(/\*\*[^*]+\*\*/g,'<span class="Emphasis">$&</span>')
+      .replace(/\[[^\]]+\]\([^)]+\)/g,'<span class="Link">$&</span>');
+  }).join('\n');
+}
+function Status(Offset) {
+  const Before=Source.slice(0,Offset), Lines=Before.split('\n');
+  document.getElementById('Position').textContent='Ln '+Lines.length+', Col '+(Lines[Lines.length-1].length+1);
+  document.getElementById('Dirty').textContent=Source===Initial?'':'●';
+}
+function Fit(Input) { Input.style.height='auto'; Input.style.height=Math.max(24,Input.scrollHeight)+'px'; }
+function Render() {
+  Pending=null;
+  Editor.replaceChildren();
+  document.querySelectorAll('[data-view]').forEach(Button=>Button.setAttribute('aria-pressed',String(Button.dataset.view===Mode)));
+  document.getElementById('Mode').textContent=Mode==='Live'?'Live preview':Mode;
+  document.getElementById('Hint').textContent=Mode==='Live'?'Click text to edit':Mode==='Reading'?'Read-only':'Markdown source';
+  if(Mode==='Source') {
+    const Layer=document.createElement('div'); Layer.className='SourceLayer';
+    const Paint=document.createElement('pre'); Paint.className='SourcePaint'; Paint.setAttribute('aria-hidden','true'); Paint.innerHTML=Highlight(Source)+'\n';
+    const Input=document.createElement('textarea'); Input.className='SourceInput'; Input.value=Source; Input.setAttribute('aria-label','Markdown source'); Input.spellcheck=false;
+    Input.addEventListener('input',()=>{Source=Input.value; Paint.innerHTML=Highlight(Source)+'\n'; Status(Input.selectionStart);});
+    Input.addEventListener('select',()=>Status(Input.selectionStart)); Input.addEventListener('keyup',()=>Status(Input.selectionStart));
+    Layer.append(Paint,Input); Editor.append(Layer); return;
+  }
+  Blocks(Source).forEach((Block,Index)=>{
+    const Element=document.createElement('div'); Element.className='Block '+Style(Block.Text);
+    if(Mode==='Live'&&Index===Active) {
+      Element.classList.add('Active');
+      const Input=document.createElement('textarea'); Input.className='BlockInput'; Input.value=Block.Text; Input.setAttribute('aria-label','Edit Markdown block'); Input.spellcheck=false;
+      let End=Block.End;
+      Input.addEventListener('input',()=>{Source=Source.slice(0,Block.Start)+Input.value+Source.slice(End); End=Block.Start+Input.value.length; Pending={Start:Block.Start,Delta:End-Block.End}; Fit(Input); Status(Block.Start+Input.selectionStart);});
+      Input.addEventListener('keyup',()=>Status(Block.Start+Input.selectionStart));
+      Input.addEventListener('keydown',Event=>{if(Event.key==='Escape'){Active=-1; Render();}});
+      Element.append(Input); Editor.append(Element); Fit(Input);
+      requestAnimationFrame(()=>{Input.focus({preventScroll:true}); Input.setSelectionRange(Input.value.length,Input.value.length); Status(Block.Start+Input.value.length);});
+    } else {
+      Element.innerHTML=Formatted(Block.Text)||'&nbsp;';
+      if(Mode==='Live') {
+        Element.classList.add('Editable'); Element.tabIndex=0; Element.setAttribute('aria-label','Edit block '+(Index+1));
+        const Activate=()=>{const Position=Block.Start+(Pending&&Block.Start>Pending.Start?Pending.Delta:0); Active=Blocks(Source).findIndex(Candidate=>Candidate.Start===Position); Render();};
+        Element.addEventListener('click',Activate); Element.addEventListener('keydown',Event=>{if(Event.key==='Enter'){Event.preventDefault(); Activate();}});
+      }
+      Editor.append(Element);
+    }
+  });
+}
+document.querySelectorAll('[data-view]').forEach(Button=>Button.addEventListener('click',()=>{Mode=Button.dataset.view; Active=-1; Render();}));
+document.getElementById('Theme').addEventListener('click',()=>{const Light=document.body.classList.toggle('Light'); document.getElementById('Theme').textContent=Light?'Dark theme':'Light theme';});
+document.getElementById('Font').addEventListener('change',Event=>{document.documentElement.style.setProperty('--Face','"'+Event.target.value+'",monospace');});
+document.getElementById('Reset').addEventListener('click',()=>{Source=Initial; Active=-1; Status(0); Render();});
+Render();
+</script>
+</html>

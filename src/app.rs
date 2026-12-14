@@ -29,6 +29,7 @@ use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const APP_NAME: &str = crate::AppIdentity::Name;
+include!("LiveIntegration.rs");
 #[cfg(test)]
 static PROFILE_NATIVE_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(test)]
@@ -96,6 +97,8 @@ const IDM_MARKDOWN_ITALIC: u16 = 64;
 const IDM_MARKDOWN_LINK: u16 = 65;
 const IDM_MARKDOWN_CODE: u16 = 66;
 const IDM_RESTORE_TABS: u16 = 67;
+const IDM_LIVE: u16 = 68;
+const IDM_SOURCE_VIEW: u16 = 69;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 
@@ -115,6 +118,8 @@ const PREVIEW_PAD: i32 = 32;
 const PREVIEW_TIMER: usize = 7;
 const MARKDOWN_TIMER: usize = 8;
 const WM_MARKDOWN_READY: u32 = WM_APP + 7;
+#[cfg(feature = "live-preview-prototype")]
+const WM_LIVE_TEST_SNAPSHOT: u32 = WM_APP + 22;
 const WM_SESSION_READY: u32 = WM_APP + 8;
 const WM_PRESENTATION_READY: u32 = WM_APP + 9;
 const SESSION_TIMER: usize = 9;
@@ -160,6 +165,9 @@ struct Doc {
     /// The Markdown preview while this tab shows it, else null. Made from the
     /// editor text on each switch to it, and destroyed on the way back.
     preview: HWND,
+    Live: Option<crate::LiveRichEdit::Session>,
+    LiveRevision: u64,
+    LiveMirrorRevision: u64,
     path: Option<String>,
     encoding: Encoding,
     zoom: i32,
@@ -168,7 +176,7 @@ struct Doc {
     /// A copy of the editor text, kept current at each EN_CHANGE. The diff
     /// against it gives each change to `hist`, and line commands read it.
     shadow: Vec<u16>,
-    hist: undo::History,
+    hist: undo::SharedHistory,
     /// The bracket at the caret and its partner, outlined in the editor.
     brackets: Option<(usize, usize)>,
     DocumentId: u64,
@@ -510,6 +518,7 @@ fn accelerators(global: bool) -> HACCEL {
             (c, b'H' as u16, IDM_REPLACE),
             (c, b'G' as u16, IDM_GOTO),
             (cs, b'M' as u16, IDM_PREVIEW),
+            (cs, b'L' as u16, IDM_LIVE),
             (cs, b'E' as u16, IDM_FOLDER_PANE_KEY),
             (c, b'A' as u16, IDM_SELECT_ALL),
             // Ours, not the Edit control's: Ctrl+Z reached it as a typed character.
@@ -611,8 +620,10 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         AppendMenuW(view, MF_POPUP, source as usize, wide("Source &language").as_ptr());
         sep(view);
         add(view, IDM_FOLDER_PANE, "&Folder pane\tCtrl+Shift+E");
-        add(view, IDM_PREVIEW, "&Markdown preview	Ctrl+Shift+M");
+        add(view, IDM_PREVIEW, "&Reading view\tCtrl+Shift+M");
 
+        add(view, IDM_LIVE, "&Live preview\tCtrl+Shift+L");
+        add(view, IDM_SOURCE_VIEW, "&Source view");
         let settings = CreatePopupMenu();
         add(settings, IDM_DARK, "&Dark mode");
         add(settings, IDM_RESTORE_TABS, "&Restore tabs on startup");
@@ -645,11 +656,12 @@ impl App {
             for (Index, Doc) in self.docs.iter().enumerate() {
                 let (mut Start, mut End) = (0u32, 0u32);
                 unsafe { SendMessageW(Doc.edit, EM_GETSEL, &mut Start as *mut u32 as usize, &mut End as *mut u32 as isize); }
+                if let Some(Selection) = Doc.Live.as_ref().and_then(|Live| Live.Selection().ok()) { Start = Selection.start as u32; End = Selection.end as u32; }
                 Tabs.push(SessionRecovery::Tab { Id: Doc.DocumentId, Revision: Doc.Revision, Units: Doc.shadow.len(), Path: Doc.path.clone(),
                     Label: Doc.RecoveryLabel.clone(), Encoding: Doc.encoding.to_index() as u8,
                     Mode: match Doc.SourceMode { MarkdownSource::Mode::Automatic => 0, MarkdownSource::Mode::Markdown => 1, MarkdownSource::Mode::PlainText => 2 },
                     Zoom: Doc.zoom, Selection: (Start as usize, End as usize),
-                    Caret: unsafe { SendMessageW(Doc.edit, EM_GETCARETINDEX, 0, 0).max(0) as usize },
+                    Caret: Doc.Live.as_ref().map_or_else(|| unsafe { SendMessageW(Doc.edit, EM_GETCARETINDEX, 0, 0).max(0) as usize }, |Live| Live.Caret()),
                     TopLine: unsafe { SendMessageW(Doc.edit, EM_GETFIRSTVISIBLELINE, 0, 0).max(0) as usize },
                     Modified: self.doc_modified(Index), Saved: Doc.SavedFingerprint });
                 if Doc.SessionAckRevision != Some(Doc.Revision) {
@@ -661,6 +673,7 @@ impl App {
     }
 
     fn CheckpointSession(&mut self, Closing: bool, Empty: bool) -> bool {
+        self.SyncLive();
         if self.SessionWorker.is_none() || !self.SessionReady { return false; }
         let Some(Snapshot) = self.SessionSnapshot(Closing, Empty) else {
             self.set_message("This session is too large to recover. Save your files before closing, or turn off Restore tabs.");
@@ -678,6 +691,10 @@ impl App {
 
     fn RequestWindowClose(&mut self) {
         if self.SessionClosing.is_some() { return; }
+        if self.docs.iter().filter_map(|Doc| Doc.Live.as_ref()).any(|Live| Live.Composing()) {
+            self.set_message("Finish text input before closing the window."); return;
+        }
+        self.MirrorLive();
         if self.SessionWorker.is_some() && self.settings.RestoreTabs {
             if !self.SessionReady {
                 self.set_message("Recovery is still loading. Your existing recovery data is safe.");
@@ -717,9 +734,9 @@ impl App {
                         let mut History = undo::History::default(); History.reset();
                         if Meta.Modified { History.forget_saved(); }
                         let Id = self.NextDocumentId; self.NextDocumentId += 1;
-                        self.docs.push(Doc { edit: Edit, preview: std::ptr::null_mut(), path: Meta.Path,
+                        self.docs.push(Doc { edit: Edit, preview: std::ptr::null_mut(), Live: None, LiveRevision: 0, LiveMirrorRevision: 0, path: Meta.Path,
                             encoding: Encoding::from_index(Meta.Encoding as u32).unwrap_or(Encoding::Utf8), zoom: Meta.Zoom,
-                            details: Vec::new(), shadow: Restored.Text, hist: History, brackets: None, DocumentId: Id, Revision: 0,
+                            details: Vec::new(), shadow: Restored.Text, hist: History.into(), brackets: None, DocumentId: Id, Revision: 0,
                             SourceMode: match Meta.Mode { 1 => MarkdownSource::Mode::Markdown, 2 => MarkdownSource::Mode::PlainText, _ => MarkdownSource::Mode::Automatic },
                             SpanRevision: None, RequestedRevision: None, MarkdownSpans: std::sync::Arc::from([]), StylePrefix: 0,
                             SessionAckRevision: None, SavedFingerprint: Meta.Saved, RecoveryLabel: Meta.Label });
@@ -772,21 +789,22 @@ impl App {
     }
 
     fn QueueMarkdown(&self) {
-        if self.settings.syntax && self.IsMarkdown() && self.preview().is_null() {
+        if (self.settings.syntax || self.docs.get(self.cur).is_some_and(|Doc| Doc.Live.is_some())) && self.IsMarkdown() && self.preview().is_null() {
             unsafe { SetTimer(self.hwnd, MARKDOWN_TIMER, 120, None); }
         }
     }
 
     fn ParseMarkdown(&mut self) {
-        if !self.IsMarkdown() || !self.settings.syntax || !self.preview().is_null() { return; }
+        if !self.IsMarkdown() || (!self.settings.syntax && self.doc().Live.is_none()) || !self.preview().is_null() { return; }
         let Doc = self.doc_mut();
-        if Doc.RequestedRevision == Some(Doc.Revision) || Doc.SpanRevision == Some(Doc.Revision) { return; }
+        let NeedsLive = Doc.Live.as_ref().is_some_and(|Live| !Live.HasPresentation());
+        if Doc.RequestedRevision == Some(Doc.Revision) || (Doc.SpanRevision == Some(Doc.Revision) && !NeedsLive) { return; }
         Doc.RequestedRevision = Some(Doc.Revision);
         if Doc.shadow.len() > MarkdownSource::MAX_UNITS {
             self.set_message("This file is large. Markdown colors are paused; editing stays available.");
             return;
         }
-        let Job = MarkdownSource::Job { Document: Doc.DocumentId, Revision: Doc.Revision, Text: Doc.shadow.clone() };
+        let Job = MarkdownSource::Job { Document: Doc.DocumentId, Revision: Doc.Revision, Text: Doc.shadow.clone(), LiveRevision: Doc.Live.as_ref().map(|Live| Live.Revision()) };
         if let Some(Worker) = &self.MarkdownWorker {
             Worker.Schedule(Job);
         } else {
@@ -797,6 +815,17 @@ impl App {
     fn ReceiveMarkdown(&mut self) {
         let Some(Result) = self.MarkdownWorker.as_ref().and_then(|Worker| Worker.Take()) else { return; };
         let Some(Index) = self.docs.iter().position(|Doc| Doc.DocumentId == Result.Document && Doc.Revision == Result.Revision) else { return; };
+        if let Some((Revision, Frame)) = Result.Live {
+            match Frame {
+                Ok(Frame) => { if let Some(Live) = &self.docs[Index].Live { let _ = Live.Present(Revision, Frame); } }
+                Err(MarkdownSource::ParseError::Cancelled) => {}
+                Err(_) if Index == self.cur => {
+                    if let Some(Live) = &self.docs[Index].Live { let _ = Live.PauseFormatting(); }
+                    self.set_message("Live formatting is paused for this file. You can keep editing.");
+                }
+                Err(_) => {}
+            }
+        }
         let Doc = &mut self.docs[Index];
         match Result.Spans {
             Ok(Spans) => {
@@ -812,6 +841,8 @@ impl App {
     }
 
     fn SetSourceMode(&mut self, Mode: MarkdownSource::Mode) {
+        if self.doc().Live.as_ref().is_some_and(|Live| Live.Composing()) { self.set_message("Finish text input before changing the source language."); return; }
+        if !Mode.IsMarkdown(self.doc().path.as_deref()) { self.SetLive(false); }
         self.doc_mut().SourceMode = Mode;
         self.MarkSession();
         self.doc_mut().RequestedRevision = None;
@@ -823,9 +854,9 @@ impl App {
         if !self.IsMarkdown() || !self.preview().is_null() { return; }
         let Selection = self.sel();
         let Edit = MarkdownSource::Wrap(&self.doc().shadow, Selection, Prefix, Suffix, Placeholder);
-        self.doc_mut().hist.seal();
+        self.doc_mut().hist.Seal();
         self.apply_edit(Edit);
-        self.doc_mut().hist.seal();
+        self.doc_mut().hist.Seal();
     }
     fn s(&self, v: i32) -> i32 {
         muldiv(v, self.dpi as i32, 96)
@@ -851,6 +882,7 @@ impl App {
 
     /// What the active tab shows: its preview or its editor. Takes the focus.
     fn view(&self) -> HWND {
+        if let Some(Live) = self.docs.get(self.cur).and_then(|Doc| Doc.Live.as_ref()) { return Live.Window; }
         let p = self.preview();
         if p.is_null() { self.edit() } else { p }
     }
@@ -877,6 +909,7 @@ impl App {
         }
         self.layout();
         self.fit_scrollbars();
+        self.ConfigureLive();
     }
 
     /// A new edit control (hidden). Word wrap is decided by WS_HSCROLL, so
@@ -978,6 +1011,15 @@ impl App {
                 if preview::width_changed(p) {
                     SetTimer(self.hwnd, PREVIEW_TIMER, 150, None);
                 }
+            }
+            if let Some(Live) = self.docs.get(self.cur).and_then(|Doc| Doc.Live.as_ref()) {
+                // Live owns native scrollbars, so the source editor's extra
+                // hidden-scrollbar area must not extend beneath the status bar.
+                let (X,Y,Width,Height) = (left, top, (rc.right-left).max(0), height);
+                SetWindowPos(Live.Window, std::ptr::null_mut(), X,Y,Width,Height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+                let Padding = self.s(EDIT_PAD);
+                let Rect = RECT { left: Padding, top: Padding, right: (Width-Padding).max(Padding), bottom: (Height-Padding).max(Padding) };
+                SendMessageW(Live.Window, EM_SETRECT, 0, &Rect as *const _ as isize);
             }
             MoveWindow(self.status.hwnd, 0, rc.bottom - sh, rc.right, sh, 1);
             ShowWindow(self.status.hwnd, if self.settings.status_bar { SW_SHOWNA } else { SW_HIDE });
@@ -1108,8 +1150,8 @@ impl App {
 
     fn chrome_layout(&mut self) -> Layout {
         let w = self.client_width();
-        let md = self.docs.get(self.cur).and_then(|d| d.path.as_deref()).is_some_and(markdown::is_markdown);
-        self.chrome.preview = md.then(|| !self.preview().is_null());
+        let md = self.IsMarkdown();
+        self.chrome.preview = md.then(|| !self.preview().is_null() || self.doc().Live.is_some());
         // The setting, not the width: in a narrow window the pane is on but hidden,
         // and the button and the menu check must still offer to turn it off.
         // No root and an untitled tab: the button could only ask for a folder
@@ -1139,6 +1181,7 @@ impl App {
     }
 
     fn doc_modified(&self, i: usize) -> bool {
+        if let Some(Live) = &self.docs[i].Live { return Live.Modified(); }
         unsafe { SendMessageW(self.docs[i].edit, EM_GETMODIFY, 0, 0) != 0 }
     }
 
@@ -1195,6 +1238,7 @@ impl App {
     }
 
     fn caret(&self) -> (usize, usize) {
+        if let Some(Live) = &self.doc().Live { let (Line,Column,_,_) = Live.Statistics(); return (Line,Column); }
         unsafe {
             let e = self.edit();
             let idx = SendMessageW(e, EM_GETCARETINDEX, 0, 0) as usize;
@@ -1206,6 +1250,7 @@ impl App {
 
     /// (selected, total) characters, a CRLF line break counting as one.
     fn char_counts(&self) -> (usize, usize) {
+        if let Some(Live) = &self.doc().Live { let (_,_,Selected,Total) = Live.Statistics(); return (Selected,Total); }
         unsafe {
             let e = self.edit();
             let len = GetWindowTextLengthW(e).max(0) as usize;
@@ -1341,6 +1386,7 @@ impl App {
     }
 
     fn sel(&self) -> (usize, usize) {
+        if let Some(Selection) = self.docs.get(self.cur).and_then(|Doc| Doc.Live.as_ref()).and_then(|Live| Live.Selection().ok()) { return (Selection.start, Selection.end); }
         let (mut s, mut e) = (0u32, 0u32);
         unsafe { SendMessageW(self.edit(), EM_GETSEL, &mut s as *mut u32 as usize, &mut e as *mut u32 as isize) };
         (s as usize, e as usize)
@@ -1403,14 +1449,15 @@ impl App {
         d.Revision = d.Revision.wrapping_add(1);
         d.SpanRevision = None;
         match route {
-            Route::Record => d.hist.record(c),
-            Route::Undone => d.hist.undone(c),
-            Route::Redone => d.hist.redone(c),
+            Route::Record => d.hist.Record(c),
+            Route::Undone => d.hist.Undone(c),
+            Route::Redone => d.hist.Redone(c),
         }
         // The control's own one-level undo would keep a copy of each deleted text.
         unsafe { SendMessageW(e, EM_EMPTYUNDOBUFFER, 0, 0) };
         self.QueueMarkdown();
         self.MarkSession();
+        self.ReflectLive();
     }
 
     /// Ctrl+Z / Ctrl+Y: take the last step back.
@@ -1422,7 +1469,7 @@ impl App {
     /// characters; a longer step uses EM_REPLACESEL.
     fn undo(&mut self, redo: bool) {
         let d = self.doc_mut();
-        let Some(c) = (if redo { d.hist.pop_redo() } else { d.hist.pop_undo() }) else { return };
+        let Some(c) = (if redo { d.hist.PopRedo() } else { d.hist.PopUndo() }) else { return };
         let e = self.edit();
         let route = if redo { Route::Redone } else { Route::Undone };
         // No line break (one Backspace takes CR LF) and no surrogate (one may take a pair).
@@ -1448,7 +1495,7 @@ impl App {
             // The text that came back is selected, like the control's own undo.
             SendMessageW(e, EM_SETSEL, c.pos, (c.pos + c.removed.len()) as isize);
             SendMessageW(e, EM_SCROLLCARET, 0, 0);
-            SendMessageW(e, EM_SETMODIFY, self.doc().hist.modified() as usize, 0);
+            SendMessageW(e, EM_SETMODIFY, self.doc().hist.Modified() as usize, 0);
         }
         self.update_title();
         self.update_status();
@@ -1472,9 +1519,9 @@ impl App {
 
     /// Replace a range and select the result, as one undo step.
     fn apply_edit(&mut self, ed: lines::Edit) {
-        self.doc_mut().hist.seal();
+        self.doc_mut().hist.Seal();
         self.put_text(Some((ed.start, ed.end)), &ed.with, Route::Record);
-        self.doc_mut().hist.seal();
+        self.doc_mut().hist.Seal();
         unsafe {
             SendMessageW(self.edit(), EM_SETSEL, ed.sel.0, ed.sel.1 as isize);
             SendMessageW(self.edit(), EM_SCROLLCARET, 0, 0);
@@ -2041,13 +2088,16 @@ impl App {
     // ------------------------------------------------------------ tabs
 
     fn new_tab(&mut self) {
+        if self.docs.get(self.cur).and_then(|Doc| Doc.Live.as_ref()).is_some_and(|Live| Live.Composing()) {
+            self.set_message("Finish text input before opening a tab."); return;
+        }
         let edit = self.make_edit(&[], (0, 0), false, 100);
         let mut hist = undo::History::default();
         hist.reset();
         let DocumentId = self.NextDocumentId;
         self.NextDocumentId += 1;
-        self.docs.push(Doc { edit, preview: std::ptr::null_mut(), encoding: Encoding::Utf8, path: None, zoom: 100,
-            details: Vec::new(), shadow: Vec::new(), hist, brackets: None, DocumentId, Revision: 0,
+        self.docs.push(Doc { edit, preview: std::ptr::null_mut(), Live: None, LiveRevision: 0, LiveMirrorRevision: 0, encoding: Encoding::Utf8, path: None, zoom: 100,
+            details: Vec::new(), shadow: Vec::new(), hist: hist.into(), brackets: None, DocumentId, Revision: 0,
             SourceMode: MarkdownSource::Mode::Automatic, SpanRevision: None, RequestedRevision: None,
             MarkdownSpans: std::sync::Arc::from([]), StylePrefix: 0, SessionAckRevision: None, SavedFingerprint: None, RecoveryLabel: None });
         self.switch_to(self.docs.len() - 1);
@@ -2057,17 +2107,20 @@ impl App {
         if i >= self.docs.len() {
             return;
         }
+        self.SyncLive();
+        if i != self.cur && self.docs.get(self.cur).and_then(|Doc| Doc.Live.as_ref()).is_some_and(|Live| Live.Composing()) { self.set_message("Finish text input before changing tabs."); return; }
         self.cur = i;
         self.doc_mut().RequestedRevision = None;
         self.bracket_rects = [None, None];
         unsafe {
             for (k, d) in self.docs.iter().enumerate() {
-                if k != i || !d.preview.is_null() {
+                if k != i || !d.preview.is_null() || d.Live.is_some() {
                     ShowWindow(d.edit, SW_HIDE);
                 }
                 if k != i && !d.preview.is_null() {
                     ShowWindow(d.preview, SW_HIDE);
                 }
+                if k != i { if let Some(Live) = &d.Live { ShowWindow(Live.Window, SW_HIDE); } }
             }
             self.layout();
             ShowWindow(self.view(), SW_SHOW);
@@ -2094,6 +2147,10 @@ impl App {
         if i >= self.docs.len() {
             return true;
         }
+        if self.docs.iter().filter_map(|Doc| Doc.Live.as_ref()).any(|Live| Live.Composing()) {
+            self.set_message("Finish text input before closing a tab."); return false;
+        }
+        self.MirrorLive();
         if self.doc_modified(i) {
             self.switch_to(i);
             if !self.check_save() {
@@ -2106,7 +2163,8 @@ impl App {
             if !self.CheckpointSession(true, true) { self.quit(); }
             return true;
         }
-        let d = self.docs.remove(i);
+        let mut d = self.docs.remove(i);
+        drop(d.Live.take());
         unsafe {
             DestroyWindow(d.edit);
             if !d.preview.is_null() {
@@ -2154,6 +2212,7 @@ impl App {
 
     /// Show the active tab as formatted Markdown (on) or as its text (off).
     fn set_preview(&mut self, on: bool) {
+        if on && self.doc().Live.is_some() { self.SetLive(false); if self.doc().Live.is_some() { return; } }
         if on == !self.preview().is_null() {
             return;
         }
@@ -2364,7 +2423,7 @@ impl App {
         self.explorer.forget(path);
         for d in self.docs.iter_mut().filter(|d| inside(d)) {
             unsafe { SendMessageW(d.edit, EM_SETMODIFY, 1, 0) };
-            d.hist.forget_saved();
+            d.hist.ForgetSaved();
         }
         self.update_title();
         self.invalidate_chrome();
@@ -2458,6 +2517,9 @@ impl App {
 
     /// Open a file in its own tab: switch to it if already open, reuse an untouched Untitled tab.
     fn open_path(&mut self, path: &str, forced: Option<Encoding>) {
+        if self.doc().Live.as_ref().is_some_and(|Live| Live.Composing()) {
+            self.set_message("Finish text input before opening a file."); return;
+        }
         let same = |d: &Doc| d.path.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(path));
         if let Some(i) = self.docs.iter().position(same) {
             // Opened again, so it moves to the top of the recent files like a first open.
@@ -2481,6 +2543,10 @@ impl App {
 
     /// Load a file into the active tab. A file always opens in the editor.
     fn load(&mut self, path: &str, forced: Option<Encoding>) -> bool {
+        if self.doc().Live.as_ref().is_some_and(|Live| Live.Composing()) {
+            self.set_message("Finish text input before loading a file."); return false;
+        }
+        self.SetLive(false);
         self.set_preview(false);
         match std::fs::metadata(path) {
             Ok(m) if m.len() >= MAX_FILE => {
@@ -2560,7 +2626,7 @@ impl App {
         d.RecoveryLabel = None;
         // The toggled `<details>` numbers belong to the text that this load replaced.
         d.details.clear();
-        d.hist.reset();
+        d.hist.Reset();
         d.brackets = None;
         let log = text::is_log_file(&content);
         let end = content.len();
@@ -2624,7 +2690,7 @@ impl App {
             self.render_preview(self.cur);
         }
         unsafe { SendMessageW(self.edit(), EM_SETMODIFY, 0, 0) };
-        self.doc_mut().hist.mark_saved();
+        self.doc_mut().hist.MarkSaved();
         self.update_title();
         self.invalidate_chrome();
         self.update_status();
@@ -2707,6 +2773,7 @@ impl App {
 
     /// F3 / Shift+F3 / Find Next button.
     fn find_next(&mut self, down: bool) -> bool {
+        self.MirrorLive();
         if self.settings.search.is_empty() {
             self.open_find(false);
             return false;
@@ -2729,6 +2796,7 @@ impl App {
                     _ => "",
                 };
                 self.set_message(msg);
+                self.ReflectLive();
                 true
             }
             None => {
@@ -2739,6 +2807,7 @@ impl App {
     }
 
     fn replace_one(&mut self) {
+        self.MirrorLive();
         let (s, e) = self.sel();
         let content = get_edit_text(self.edit());
         let selected = &content[s.min(content.len())..e.min(content.len())];
@@ -2750,6 +2819,7 @@ impl App {
     }
 
     fn replace_all(&mut self) {
+        self.MirrorLive();
         let content = get_edit_text(self.edit());
         let with: Vec<u16> = self.settings.replace.encode_utf16().collect();
         let (out, n) = text::replace_all(&content, &self.search_text(), &with, self.settings.match_case);
@@ -2891,6 +2961,7 @@ impl App {
         self.explorer.apply_theme();
         for (i, d) in self.docs.iter().enumerate() {
             theme::apply_control(d.edit, "DarkMode_Explorer");
+            if let Some(Live) = &d.Live { theme::apply_control(Live.Window, "DarkMode_Explorer"); }
             if !d.preview.is_null() {
                 theme::apply_control(d.preview, "DarkMode_Explorer");
                 self.render_preview(i);
@@ -3033,8 +3104,8 @@ impl App {
             let ck = |id: u16, on: bool| {
                 CheckMenuItem(menu, id as u32, MF_BYCOMMAND | if on { MF_CHECKED } else { MF_UNCHECKED });
             };
-            en(IDM_UNDO, editing && self.doc().hist.can_undo());
-            en(IDM_REDO, editing && self.doc().hist.can_redo());
+            en(IDM_UNDO, editing && self.doc().hist.CanUndo());
+            en(IDM_REDO, editing && self.doc().hist.CanRedo());
             en(IDM_DUPLICATE, editing);
             en(IDM_FORMAT_JSON, has_text);
             for Command in [IDM_MARKDOWN_BOLD, IDM_MARKDOWN_ITALIC, IDM_MARKDOWN_LINK, IDM_MARKDOWN_CODE] {
@@ -3066,7 +3137,7 @@ impl App {
         }
     }
 
-    fn command(&mut self, id: u16) {
+    fn CommandCore(&mut self, id: u16) {
         if self.focus_in_tree() {
             // Accelerators typed in the folder pane: F5 refreshes it, Ctrl+A selects
             // the name being renamed. Neither reaches the hidden editor.
@@ -3222,6 +3293,8 @@ impl App {
                 // By design: it works on any tab, not only .md, and
                 // Save As to a .txt name keeps the preview on. Print prints the text, as Notepad does.
                 IDM_PREVIEW => self.set_preview(self.preview().is_null()),
+                IDM_LIVE => self.SetLive(self.doc().Live.is_none()),
+                IDM_SOURCE_VIEW => { self.SetLive(false); self.set_preview(false); }
                 IDM_OPEN_FOLDER => self.open_folder(),
                 IDM_FOLDER_PANE => {
                     self.show_pane(!self.pane_on());
@@ -3551,7 +3624,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         a.close_tab(i);
                     }
                     Hit::NewTab => a.new_tab(),
-                    Hit::Preview => a.command(IDM_PREVIEW),
+                    Hit::Preview => a.command(if a.preview().is_null() { IDM_LIVE } else { IDM_PREVIEW }),
                     Hit::Pane => a.command(IDM_FOLDER_PANE),
                     _ => {}
                 }
@@ -3641,6 +3714,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             a.ReceiveMarkdown();
             0
         }
+        crate::LiveRichEdit::Changed => { a.SyncLive(); a.FinishLiveInput(); a.ConfigureLive(); 0 }
+        #[cfg(feature = "live-preview-prototype")]
+        WM_LIVE_TEST_SNAPSHOT => a.LiveTestFlags(),
         WM_SESSION_READY => { a.ReceiveSession(); 0 }
         WM_PRESENTATION_READY => { a.FlushPresentation(); 0 }
         WM_TIMER if wparam == SESSION_TIMER => {
@@ -3873,7 +3949,7 @@ unsafe extern "system" fn caret_event(_: HWINEVENTHOOK, _: u32, hwnd: HWND, id_o
         if let Some(a) = try_app() {
             if hwnd == a.edit() {
                 let caret = SendMessageW(hwnd, EM_GETCARETINDEX, 0, 0) as usize;
-                a.doc_mut().hist.caret_moved(caret);
+                a.doc_mut().hist.CaretMoved(caret);
                 a.QueuePresentation();
                 a.MarkSession();
             }
@@ -4181,7 +4257,7 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                     PostMessageW(GetParent(hwnd), WM_COMMAND, IDM_UNDO as usize, 0);
                     return 1;
                 }
-                EM_CANUNDO_ => return a.doc().hist.can_undo() as LRESULT,
+                EM_CANUNDO_ => return a.doc().hist.CanUndo() as LRESULT,
                 // Plain Delete as a step right and a Backspace: with word wrap on,
                 // the control's Delete wraps to the end of the text (85 ms on 500 KB).
                 WM_KEYDOWN if wparam == VK_DELETE as usize && GetKeyState(VK_SHIFT as i32) >= 0 && GetKeyState(VK_CONTROL as i32) >= 0 && a.fast_delete() => return 0,
@@ -4583,7 +4659,7 @@ mod tests {
         let Editor = app().edit();
         unsafe { SendMessageW(Editor, WM_CHAR, b'X' as usize, 1); }
         assert_eq!(app().doc().shadow, vec![b'X' as u16]);
-        assert!(app().doc().hist.can_undo());
+        assert!(app().doc().hist.CanUndo());
         assert_eq!(app().PresentationRuns, Before);
         unsafe { SendMessageW(app().hwnd, WM_PRESENTATION_READY, 0, 0); }
         assert_eq!(app().PresentationRuns, Before + 1);

@@ -1,0 +1,54 @@
+name: Real IME acceptance
+on:
+  pull_request:
+    paths: ['.github/workflows/ime.yml', 'tests/checks/PrepareRealIme.ps1', 'tests/ui/real-ime.ps1', 'src/**', 'Cargo.toml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: real-ime-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  real-ime:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        language: [ja-JP, zh-CN, ko-KR]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ime-windows-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            editor-windows-${{ hashFiles('Cargo.lock') }}-
+      - name: Build native workbench
+        shell: pwsh
+        run: |
+          cargo build --release --locked -j 2 --features live-preview-prototype
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Prepare real Microsoft IME on disposable runner
+        id: prepare
+        timeout-minutes: 20
+        shell: pwsh
+        run: ./tests/checks/PrepareRealIme.ps1 -Language '${{ matrix.language }}'
+      - name: Real composition and source acceptance
+        timeout-minutes: 4
+        shell: pwsh
+        run: ./tests/ui/real-ime.ps1 -Language '${{ matrix.language }}' -Exe ./target/release/QckPad.exe
+      - name: Integrated live editor IME acceptance
+        if: always() && steps.prepare.outcome == 'success'
+        timeout-minutes: 4
+        shell: pwsh
+        run: ./tests/ui/real-ime.ps1 -Language '${{ matrix.language }}' -Exe ./target/release/QckPad.exe -Integrated
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: real-ime-${{ matrix.language }}
+          path: reports/real-ime/

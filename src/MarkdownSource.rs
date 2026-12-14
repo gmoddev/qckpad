@@ -136,12 +136,14 @@ pub struct Job {
     pub Document: u64,
     pub Revision: u64,
     pub Text: Vec<u16>,
+    pub LiveRevision: Option<u64>,
 }
 
 pub struct ResultSet {
     pub Document: u64,
     pub Revision: u64,
     pub Spans: Result<Vec<syntax::Span>, ParseError>,
+    pub Live: Option<(u64, Result<crate::LiveMarkdown::Presentation, ParseError>)>,
 }
 
 #[derive(Default)]
@@ -174,10 +176,11 @@ impl Worker {
                     Queue.Pending.take().expect("pending job checked")
                 };
                 let Spans = ParseWithCancellation(&Job.Text, || ThreadGeneration.load(Ordering::Relaxed) != Serial);
+                let Live = Job.LiveRevision.map(|Revision| (Revision, crate::LiveMarkdown::Parse(&Job.Text, || ThreadGeneration.load(Ordering::Relaxed) != Serial)));
                 if ThreadGeneration.load(Ordering::Relaxed) == Serial {
                     let mut Queue = ThreadShared.0.lock().unwrap_or_else(|Error| Error.into_inner());
                     if !Queue.Stop {
-                        Queue.Complete = Some(ResultSet { Document: Job.Document, Revision: Job.Revision, Spans });
+                        Queue.Complete = Some(ResultSet { Document: Job.Document, Revision: Job.Revision, Spans, Live });
                         drop(Queue);
                         Notify();
                     }
@@ -308,7 +311,7 @@ mod Tests {
         let (Sender, Receiver) = std::sync::mpsc::channel();
         let Worker = Worker::Start(move || { let _ = Sender.send(()); }).unwrap();
         for Revision in 0..20 {
-            Worker.Schedule(Job { Document: 7, Revision, Text: Text("# latest") });
+            Worker.Schedule(Job { Document: 7, Revision, Text: Text("# latest"), LiveRevision: None });
         }
         let Deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {

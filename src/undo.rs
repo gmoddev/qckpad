@@ -53,7 +53,7 @@ pub fn apply(text: &mut Vec<u16>, c: &Change) {
 const MAX_STEPS: usize = 10_000;
 const MAX_UNITS: usize = 64 << 20;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct History {
     undo: Vec<Change>,
     redo: Vec<Change>,
@@ -62,6 +62,33 @@ pub struct History {
     /// The top step still takes typed characters.
     open: bool,
     units: usize,
+}
+
+/// Source and live controls share one history. Borrows never escape a call or
+/// cross a Win32 operation, which can synchronously reenter the application.
+#[derive(Clone, Default)]
+pub struct SharedHistory(std::rc::Rc<std::cell::RefCell<History>>);
+#[allow(non_snake_case)]
+impl From<History> for SharedHistory {
+    fn from(Value: History) -> Self { Self(std::rc::Rc::new(std::cell::RefCell::new(Value))) }
+}
+#[allow(non_snake_case)]
+impl SharedHistory {
+    pub fn Reset(&mut self) { self.0.borrow_mut().reset(); }
+    pub fn MarkSaved(&mut self) { self.0.borrow_mut().mark_saved(); }
+    pub fn ForgetSaved(&mut self) { self.0.borrow_mut().forget_saved(); }
+    pub fn Modified(&self) -> bool { self.0.borrow().modified() }
+    pub fn CanUndo(&self) -> bool { self.0.borrow().can_undo() }
+    pub fn CanRedo(&self) -> bool { self.0.borrow().can_redo() }
+    pub fn Seal(&mut self) { self.0.borrow_mut().seal(); }
+    pub fn CaretMoved(&mut self, Position: usize) { self.0.borrow_mut().caret_moved(Position); }
+    pub fn Record(&mut self, Change: Change) { self.0.borrow_mut().record(Change); }
+    pub fn PopUndo(&mut self) -> Option<Change> { self.0.borrow_mut().pop_undo() }
+    pub fn Undone(&mut self, Change: Change) { self.0.borrow_mut().undone(Change); }
+    pub fn PopRedo(&mut self) -> Option<Change> { self.0.borrow_mut().pop_redo() }
+    pub fn Redone(&mut self, Change: Change) { self.0.borrow_mut().redone(Change); }
+    pub fn Snapshot(&self) -> History { self.0.borrow().clone() }
+    pub fn Restore(&mut self, Value: History) { *self.0.borrow_mut() = Value; }
 }
 
 fn is_break(c: u16) -> bool {

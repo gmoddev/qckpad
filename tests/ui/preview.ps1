@@ -62,7 +62,12 @@ $c = New-Object int[] 4; [Q]::GetClientRect($main, $c) | Out-Null
 $l = [IntPtr](((Px 58) -shl 16) -bor ($c[2] - (Px 72)))
 [Q]::PostMessageW($main, 0x201, [IntPtr]1, $l) | Out-Null; [Q]::PostMessageW($main, 0x202, [IntPtr]0, $l) | Out-Null; Start-Sleep -Milliseconds 500
 $pv = [Z.Kids]::Preview($main)
-Check 'the menu-bar button shows the preview' ($pv -ne [IntPtr]::Zero) $true
+Check 'the menu-bar button opens editable Live preview' ([Q]::GetDlgCtrlID($pv)) 101
+Check 'Live keeps canonical Markdown in its native story' ((PreviewText $pv).Contains('**bold**')) $true
+Cmd $main 69 # Source
+Cmd $main 54 # Reading view remains the full read-only renderer.
+$pv = [Z.Kids]::Preview($main)
+Check 'Reading view is explicitly selected for read-only acceptance' ([Q]::GetDlgCtrlID($pv)) 14
 Snap $main (Join-Path $Dir 'preview-dark.png'); Crop-ToFrame $main (Join-Path $Dir 'preview-dark.png')
 
 Cmd $main 1 # New tab
